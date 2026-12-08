@@ -180,7 +180,8 @@ opened as a new tab. Nothing else in the add-on branches on the browser.
 
 `addon/test/chrome-shim.test.js` (in `npm test`): the matching of the session values, the store, the
 virtual view of the stash, the namespace over a fake `chrome`, the reload (§6), `localStorage`, the
-manifest and the bundle (when `dist-chrome` exists). `addon/test/chrome-e2e/e2e.py`
+manifest and the bundle. The bundle check needs `dist-chrome`: `npm test` skips it without a build,
+`npm run test-chrome` builds first and fails when the bundle is missing. `addon/test/chrome-e2e/e2e.py`
 drives a real browser over CDP under a display: it creates groups, switches them, moves a tab, renames
 and deletes, exports a backup, restarts the browser and imports the backup into a fresh profile (the
 worker after that reload has to work by itself), and checks the hidden state from `chrome.*`.

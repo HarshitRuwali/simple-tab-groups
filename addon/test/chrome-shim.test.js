@@ -644,8 +644,11 @@ describe('the manifest of the Chromium build', () => {
 describe('the Chromium bundle', () => {
     const dist = new URL('../dist-chrome/', import.meta.url);
     const built = fs.existsSync(dist);
+    // npm run test-chrome builds the bundle first: there a missing bundle fails the check instead of skipping it
+    const required = process.env.npm_lifecycle_event === 'test-chrome';
 
-    test('no eval and no new Function: the CSP of MV3 forbids them', {skip: !built && 'run npm run build-chrome first'}, () => {
+    test('no eval and no new Function: the CSP of MV3 forbids them', {skip: !built && !required && 'no dist-chrome: npm run test-chrome builds it and runs this check'}, () => {
+        assert.ok(built, 'dist-chrome is missing');
         const files = fs.readdirSync(dist, {recursive: true}).filter(file => file.endsWith('.js'));
         assert.ok(files.length > 0);
 

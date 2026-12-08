@@ -34,6 +34,12 @@ Zip file is located in `dist-zip` folder.
 
 Run from the root of the repository: the tests in `addon/test/*.test.js` with the test runner of Node.js, no browser needed.
 
+### `npm run test-chrome`
+
+Run from the root of the repository: `npm run build-chrome`, then the same tests. The check of the Chromium bundle
+(no `eval` under the CSP of Manifest V3) needs that build: `npm run test` skips it when `dist-chrome` is missing,
+`npm run test-chrome` fails instead.
+
 ### Chrome and Ardia build: `npm run build-chrome`
 
 Builds a Manifest V3 version of the add-on for Chromium browsers into `dist-chrome`: Chrome 136+ and

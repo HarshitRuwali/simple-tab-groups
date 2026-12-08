@@ -6,7 +6,8 @@
     "type": "module",
     "scripts": {
         "lint": "eslint",
-        "test": "node --test \"addon/test/*.test.js\""
+        "test": "node --test \"addon/test/*.test.js\"",
+        "test-chrome": "npm --prefix addon run build-chrome && node --test \"addon/test/*.test.js\""
     },
     "dependencies": {
         "eslint": "^10.13.0",
