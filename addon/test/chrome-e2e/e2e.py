@@ -1,9 +1,18 @@
 """End-to-end check of the Chromium build of STG: groups, switching, hiding, moving, backup and a browser restart.
 
-python3 -I e2e.py --browser <chrome binary> --extension <addon/dist-chrome> --work <scratch dir> [--shots <dir>] [--switch <flag>]...
+python3 -I e2e.py --browser <chrome binary> --extension <addon/dist-chrome> --work <scratch dir>
+                 --expect-mode native|stash-window [--shots <dir>] [--switch <flag>]... [--load-via-pipe]
+                 [--seed-session <session.json>] [--app-mode] [--debug]
 
-Runs under a display (xvfb-run). Drives the add-on the way its pages do, with runtime.sendMessage from its own popup page
-opened in a popup window, and reads the truth from chrome.* in the service worker. Prints CHECK lines and a SUMMARY.
+Runs under a display (xvfb-run) and needs xdotool and ImageMagick's import for the screen captures. Drives the add-on
+the way its pages do, with runtime.sendMessage from its own popup page opened in a popup window, and reads the truth
+from chrome.* in the service worker. Prints CHECK lines and a SUMMARY, and exits non-zero when a check fails.
+
+--expect-mode    native: the browser has tabs.hide (Ardia); stash-window: it has not (stock Chrome)
+--load-via-pipe  a branded Chrome ignores --load-extension: load the build with Extensions.loadUnpacked
+--seed-session   an Ardia session.json put into every data dir (the Ardia app skips its onboarding with it)
+--app-mode       the Ardia app shows only the tabs it owns: groups of the pages the browser opens at start
+--debug          the debug log of the add-on goes to the browser log (with --switch=--enable-logging=stderr)
 """
 
 import argparse
@@ -131,7 +140,7 @@ class Browser:
         if restore:
             command.append("--restore-last-session")
         else:
-            command.append("about:blank")
+            command += getattr(args, "start_urls", None) or ["about:blank"]
         env = dict(os.environ, ARDIA_DATA_DIR=str(profile.parent), XDG_RUNTIME_DIR=str(profile.parent),
                    ARDIA_REMOTE_DEBUGGING_PORT=str(self.port), HOME=str(profile.parent / "home"))
         (profile.parent / "home").mkdir(exist_ok=True)
@@ -307,6 +316,7 @@ class Stg:
                 nativeHidden: raw.filter(t => t.hidden === true).map(name).filter(Boolean).sort(),
                 realWindowOfHidden: [...new Set(view.filter(t => t.hidden).map(t => raw.find(r => r.id === t.id)?.windowId))],
                 realTabsInWindow: raw.filter(t => t.windowId === {window_id}).map(name).filter(Boolean),
+                active: raw.filter(t => t.active).map(t => name(t) ?? t.url),
             }};
         }})()"""
         return self.ev(f"strip of window {window_id}", expression)
@@ -555,6 +565,84 @@ def phase_import(args, profile, downloads):
         record("third run: no crash line in the log", alive and not bad, bad[:5])
 
 
+def control_rows(socket_path):
+    """The tabs of the Ardia app as its control socket lists them: [title, hidden]."""
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(10)
+    try:
+        client.connect(str(socket_path))
+        client.sendall((json.dumps({"id": 7, "method": "tabs.list", "params": {}}) + "\n").encode())
+        data = b""
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            data += client.recv(65536)
+            for line in data.split(b"\n"):
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                if reply.get("id") == 7:
+                    return [[row.get("title") or row.get("url"), row.get("hidden")] for row in reply.get("result", [])]
+    except OSError as problem:
+        return f"control socket: {problem}"
+    finally:
+        client.close()
+
+
+# the Ardia app shows only the tabs it owns: the pages are opened by the browser at start, and the groups are made of them
+def phase_app(args, base, profile, downloads):
+    args.start_urls = [f"{base}/{name}.html" for name in ("alpha-1", "alpha-2", "beta-1", "beta-2", "gamma-1")]
+    browser = Browser(args, profile, downloads, "browser-app.log", restore=False)
+    sock = profile.parent / "ArdiaControl.sock"
+    try:
+        stg = Stg(browser)
+        record("app: the add-on finishes init", stg.wait_inited(), stg.id)
+        record("app: the hide mode is native", stg.ev("hide mode", "typeof chrome.tabs.hide") == "function", None)
+        tabs = wait_until(lambda: (lambda found: found if len(found) >= 5 else None)(
+            stg.ev("tabs", "chrome.tabs.query({}).then(t => t.map(x => [x.url.split('/').pop().replace('.html', ''), x.id, x.windowId]))", quiet=True)), tries=60)
+        ids = {name: tab_id for name, tab_id, _ in tabs}
+        window_id = tabs[0][2]
+        print("app tabs:", tabs, flush=True)
+        stg.open_control_page()
+        groups = {}
+        for title, names in (("Alpha", ["alpha-1", "alpha-2"]), ("Beta", ["beta-1", "beta-2"]), ("Gamma", ["gamma-1"])):
+            answer = stg.act(f"create group {title}", {"action": "add-new-group", "title": title, "windowId": window_id, "tabIds": [ids[n] for n in names]})
+            groups[title] = (answer or {}).get("group", {}).get("id")
+            time.sleep(2)
+        strip = stg.strip(window_id)
+        rows = control_rows(sock)
+        print("app control rows:", rows, flush=True)
+        record("app: with Gamma shown the tabs of Alpha and Beta are hidden, in the extension API and in the app",
+               {"alpha-1", "alpha-2", "beta-1", "beta-2"} <= set(strip["nativeHidden"]) and "gamma-1" in strip["visible"]
+               and isinstance(rows, list) and all(hidden for title, hidden in rows if title and title[:4] in ("alph", "beta")),
+               {"strip": strip, "control": rows})
+        shoot_screen(args, f"{args.label}-app-1-gamma-shown")
+        stg.act("switch to Alpha", {"action": "load-custom-group", "groupId": groups["Alpha"], "windowId": window_id})
+        time.sleep(2)
+        strip = stg.strip(window_id)
+        rows = control_rows(sock)
+        stg.ev("app: hide gamma-1 again, ten times a second for 3 s", f"""(async () => {{
+            const log = [];
+            for (let i = 0; i < 30; i++) {{
+                const tab = await chrome.tabs.get({ids['gamma-1']});
+                if (tab.hidden) break;
+                const r = await chrome.tabs.hide([{ids['gamma-1']}]);
+                log.push([i, tab.active, r.length]);
+                await new Promise(res => setTimeout(res, 100));
+            }}
+            return log.slice(-3).concat([log.length]);
+        }})()""")
+        record("app: switching to Alpha shows its tabs and hides the others",
+               {"beta-1", "beta-2", "gamma-1"} <= set(strip["nativeHidden"]) and {"alpha-1", "alpha-2"} <= set(strip["visible"]),
+               {"strip": strip, "control": rows})
+        shoot_screen(args, f"{args.label}-app-2-alpha-shown")
+        errors = stg.errors()
+        record("app: the add-on saved no error", errors == [], errors)
+    finally:
+        alive, bad = browser.stop()
+        record("app: no crash line in the log", alive and not bad, bad[:5])
+
+
 def seed_profile(profile, downloads, seed_session=None):
     if seed_session:
         profile.parent.mkdir(parents=True, exist_ok=True)
@@ -580,6 +668,7 @@ def main():
     parser.add_argument("--expect-mode", choices=["native", "stash-window"], required=True)
     parser.add_argument("--port", type=int, default=9341)
     parser.add_argument("--switch", action="append", default=[])
+    parser.add_argument("--app-mode", action="store_true", help="the Ardia app: groups of the tabs the browser opened at start")
     parser.add_argument("--load-via-pipe", action="store_true", help="load the extension with Extensions.loadUnpacked (a branded Chrome)")
     parser.add_argument("--debug", action="store_true", help="the add-on writes its debug log to the console")
     parser.add_argument("--seed-session", type=pathlib.Path, help="an Ardia session.json put into every data dir")
@@ -600,6 +689,9 @@ def main():
     os.chmod(data, 0o700)
 
     try:
+        if args.app_mode:
+            phase_app(args, base, profile, downloads)
+            return 0 if all(r["ok"] for r in RESULTS) else 1
         before, _ = phase_build_groups(args, base, profile, downloads)
         phase_restart(args, profile, downloads, before)
         if (args.work / "backup.json").exists():

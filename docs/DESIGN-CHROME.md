@@ -52,9 +52,11 @@ Two differences from Firefox are evened out by the layer:
   before the add-on starts, as Firefox restores them.
 
 Seen in the Ardia engine with its GPUI app (`libardia_app.so`) on Linux, not in the add-on's hands:
-the startup tab of a window is never hidden, and the app does not adopt a tab an extension creates
-("the engine offered a tab … that this host doesn't adopt"). The Chromium UI of the same engine
-(`chrome://ardia/`) has neither.
+the app does not adopt a tab an extension creates ("the engine offered a tab … that this host doesn't
+adopt"), so such a tab never shows, and when one is selected the app keeps the tab it showed on
+screen, which `tabs.hide` then refuses for good although it is no longer active (the startup tab of a
+window, or the last tab of the group switched away from when the add-on selects a new tab of its own).
+The same engine without the app library has neither.
 
 **A browser without it (stock Chrome): the stash window.** A hidden tab lives in a minimized normal
 window of its home window, `chrome/stash.html` as its first tab (the marker, so a stash is known after
