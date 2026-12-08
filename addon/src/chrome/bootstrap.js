@@ -29,26 +29,6 @@ export function installLanguagePolyfills() {
     }
 }
 
-const START_ATTEMPTS = 60;
-const START_RETRY_DELAY = 500;
-
-// a worker started while the previous one is still going away may see its first calls refused ("No SW"): the steps
-// before the add-on are repeated
-async function retrying(step) {
-    for (let attempt = 1; ; attempt++) {
-        try {
-            return await step();
-        } catch (e) {
-            if (attempt >= START_ATTEMPTS) {
-                throw e;
-            }
-
-            console.warn('[chrome shim] start step failed, retrying', e);
-            await new Promise(resolve => setTimeout(resolve, START_RETRY_DELAY));
-        }
-    }
-}
-
 // a service worker takes the listeners of its errors only while it is evaluated the first time; the add-on adds its own
 // later, so the first ones pass every error on to them
 function installErrorRelay() {
@@ -85,12 +65,12 @@ export async function startAddon(loadAddon) {
 
     if (isWorker) {
         // every start of the worker is a start of the add-on: nothing of the previous worker lives on (docs/DESIGN-CHROME.md §6)
-        await retrying(() => chrome.storage.session.remove(EXTENSION_START_TIME_KEY));
+        await chrome.storage.session.remove(EXTENSION_START_TIME_KEY);
 
         setInterval(() => chrome.runtime.getPlatformInfo(), KEEP_ALIVE_INTERVAL);
     }
 
-    await retrying(() => installLocalStorage(chrome));
+    await installLocalStorage(chrome);
     await ready;
 
     // a switch of the shim turns the debug log of the add-on on through every reset of its storage

@@ -32,8 +32,8 @@ delivered the events it caused (`settle`), as Firefox delivers them before the p
 and the download of it goes as a `data:` url, `XMLHttpRequest` is missing and the gist upload uses
 `fetch` without upload progress. The worker takes `error` and `unhandledrejection` listeners only at
 its first evaluation: the bootstrap adds them and passes every error on to the listeners the logger
-adds later. A worker started while the previous one is still going away may have its first calls
-refused ("No SW"); the steps before the add-on are repeated for a while.
+adds later. The steps before the add-on are not repeated when they fail: a worker whose first calls
+are refused ("No SW") never gets its APIs later (§6).
 
 ## 2. Hiding tabs
 
@@ -91,7 +91,7 @@ The store waits for the restored tabs to stop coming before it matches. `storage
 that the browser session is matched already, so a worker that wakes up again reads the store as it
 is. A closed tab loses its record, a tab of a closing window keeps it for the next session. A value is
 written 50 ms after it changes, the moves of a tab 500 ms after; `runtime.reload` writes what is
-pending first.
+pending first (§6).
 
 ## 4. The APIs, one by one
 
@@ -131,6 +131,29 @@ every 25 s), and every start of the worker is a fresh start of the add-on: the b
 start time of `extension.onStart` (`DESIGN-LISTENERS.md` §3), so `init` runs again and rebuilds the
 cache from the browser and the session values.
 
+**A reload of the add-on.** The add-on reloads itself after a restore of a backup, after a reset and
+from its action when its start failed. In Chromium the pages of the add-on and its worker share one
+renderer process, and the worker that starts after `runtime.reload` goes into that process when a page
+kept it alive. The worker starts off the main thread of the process, while the unload and the load of
+the add-on reach the process on its main thread. A page busy at that moment (the page that asked for
+the restore: its connection and its calls fail, its errors are logged) holds those messages back, and
+the new worker is evaluated against the add-on that was unloaded: with its previous version and
+activation, or with no `chrome.*` APIs at all. Chromium drops the start of such a worker as stale and
+never counts it as the add-on's worker, so every call it makes fails with "No SW" until it stops 30 s
+later, and the next event starts a working one. Measured in the Ardia engine with
+`addon/test/chrome-e2e/reload-loop.py`: with the importing page open the broken worker came in many of
+the cycles and reported the version of the previous load, and repeating its calls inside it never
+helped; with that page closed, or with only an idle page of the add-on open, it never came.
+
+So `runtime.reload` of the layer is done by the worker (a page hands it over by a message) in three
+steps: it closes the interface pages of the add-on (every page except the help pages, which a group may
+hold as its tabs, and the marker pages of the stash windows; a page that is not a tab, the popup of
+the action, closes itself on a message; a normal window that would be left without a tab gets a new tab
+first) and waits until Chromium lists none of them; it writes what is
+pending of the session values and of `localStorage`; then it calls `chrome.runtime.reload`. The pages
+it closes would be dead after the reload anyway: in Chromium every call of a page left from before a
+reload fails ("Extension context invalidated").
+
 ## 7. The build
 
 `TARGET=chrome` or `--env target=chrome` selects the second webpack configuration. Every script, the
@@ -156,8 +179,10 @@ opened as a new tab. Nothing else in the add-on branches on the browser.
 ## 9. Tests
 
 `addon/test/chrome-shim.test.js` (in `npm test`): the matching of the session values, the store, the
-virtual view of the stash, the namespace over a fake `chrome`, `localStorage`, the manifest and the
-bundle. `addon/test/chrome-e2e/e2e.py` drives a real browser over CDP under a display: it creates
-groups, switches them, moves a tab, renames and deletes, exports a backup, restarts the browser and
-imports the backup into a fresh profile, and checks the hidden state from `chrome.*` (its header says
-how to run it).
+virtual view of the stash, the namespace over a fake `chrome`, the reload (§6), `localStorage`, the
+manifest and the bundle (when `dist-chrome` exists). `addon/test/chrome-e2e/e2e.py`
+drives a real browser over CDP under a display: it creates groups, switches them, moves a tab, renames
+and deletes, exports a backup, restarts the browser and imports the backup into a fresh profile (the
+worker after that reload has to work by itself), and checks the hidden state from `chrome.*`.
+`addon/test/chrome-e2e/reload-loop.py` imports a backup again and again and counts the workers that
+never got their APIs (§6). The header of each says how to run it.

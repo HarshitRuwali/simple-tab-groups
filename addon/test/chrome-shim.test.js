@@ -14,8 +14,11 @@ import {
     withoutShimKeys,
     EventHub,
     DEFAULT_COOKIE_STORE_ID,
+    INTERNAL_MESSAGE_KEY,
+    isPageClosedByReload,
 } from '../src/chrome/shim.js';
 import {createLocalStorage, KEY_PREFIX} from '../src/chrome/local-storage.js';
+import {STASH_PAGE} from '../src/chrome/tab-stash.js';
 import {toChromeManifest} from '../src/chrome/build/manifest.js';
 
 installLanguagePolyfills();
@@ -77,7 +80,7 @@ function createStorageArea() {
 }
 
 // a Chromium: tabs, windows and storage, enough for the shim
-function createChrome({tabs = [], withHide = false, local = createStorageArea(), session = createStorageArea()} = {}) {
+function createChrome({tabs = [], withHide = false, local = createStorageArea(), session = createStorageArea(), windowTypes = {}} = {}) {
     const state = {tabs: tabs.map(tab => ({hidden: false, active: false, pinned: false, ...tab}))};
     const events = {};
     const event = name => events[name] ??= createEvent();
@@ -91,12 +94,28 @@ function createChrome({tabs = [], withHide = false, local = createStorageArea(),
             getManifest: () => ({action: {default_title: 'STG'}}),
             onMessage: event('runtime.onMessage'),
             onMessageExternal: event('runtime.onMessageExternal'),
-            sendMessage: async () => undefined,
+            sent: [],
+            async sendMessage(message) {
+                this.sent.push(message);
+            },
+            reloads: [],
+            reload() {
+                chrome.runtime.reloads.push({tabs: state.tabs.map(tab => tab.url), local: structuredClone(Object.fromEntries(local.data))});
+            },
+            async getContexts() {
+                return [
+                    {contextType: 'BACKGROUND', documentUrl: 'chrome-extension://own-id/background.js', tabId: -1},
+                    ...state.tabs.filter(tab => tab.url.startsWith('chrome-extension://own-id/'))
+                        .map(tab => ({contextType: 'TAB', documentUrl: tab.url, tabId: tab.id})),
+                ];
+            },
         },
         storage: {local, session, sync: createStorageArea(), onChanged: event('storage.onChanged')},
         windows: {
             WINDOW_ID_CURRENT: -2,
-            getAll: async () => [...new Set(state.tabs.map(tab => tab.windowId))].map(id => ({id, type: 'normal'})),
+            getAll: async ({windowTypes: types} = {}) => [...new Set(state.tabs.map(tab => tab.windowId))]
+                .map(id => ({id, type: windowTypes[id] ?? 'normal'}))
+                .filter(win => !types || types.includes(win.type)),
             get: async id => ({id, type: 'normal'}),
             getLastFocused: async () => ({id: state.tabs[0]?.windowId, type: 'normal'}),
             onCreated: event('windows.onCreated'),
@@ -116,6 +135,17 @@ function createChrome({tabs = [], withHide = false, local = createStorageArea(),
                 }
 
                 return {...tab};
+            },
+            async create({windowId, url = 'chrome://newtab/'}) {
+                const tab = {id: Math.max(0, ...state.tabs.map(tab => tab.id)) + 1, windowId, url, hidden: false, active: true, pinned: false,
+                    index: state.tabs.filter(tab => tab.windowId === windowId).length};
+                state.tabs.push(tab);
+                return {...tab};
+            },
+            async remove(ids) {
+                const removed = new Set([ids].flat());
+                // the browser takes the page down a moment after the call
+                setTimeout(() => state.tabs = state.tabs.filter(tab => !removed.has(tab.id)), 20);
             },
             async move(ids, {index}) {
                 const moved = [ids].flat().map(id => ({...state.tabs.find(tab => tab.id === id), index}));
@@ -494,6 +524,67 @@ describe('the browser namespace over chrome', () => {
         await new Promise(resolve => browser.menus.create({id: 'action', title: 'A', contexts: ['browser_action']}, resolve));
 
         assert.deepEqual(chrome.contextMenus.created.map(item => [item.id, item.contexts]), [['action', ['action']]]);
+    });
+});
+
+describe('runtime.reload: no page of the interface lives through it (docs/DESIGN-CHROME.md §6)', () => {
+    const page = path => `chrome-extension://own-id/${path}`;
+
+    test('the pages kept are the help pages and the stash markers, the interface pages are closed', () => {
+        const base = page('');
+
+        assert.ok(isPageClosedByReload(page('popup/popup.html'), base));
+        assert.ok(isPageClosedByReload(page('options/options.html#backup'), base));
+        assert.ok(isPageClosedByReload(page('manage/manage.html'), base));
+        assert.ok(!isPageClosedByReload(page('help/stg-unsupported-url.html?url=x'), base));
+        assert.ok(!isPageClosedByReload(page(STASH_PAGE), base));
+        assert.ok(!isPageClosedByReload('https://a/popup/popup.html', base));
+    });
+
+    test('the worker closes the interface pages, waits until they are gone, writes what is pending, then reloads', async () => {
+        const chrome = createChrome({withHide: true, windowTypes: {2: 'popup'}, tabs: [
+            {id: 1, windowId: 1, index: 0, url: 'https://a/', active: true},
+            {id: 2, windowId: 1, index: 1, url: page('options/options.html')},
+            {id: 3, windowId: 1, index: 2, url: page('help/stg-unsupported-url.html?url=x')},
+            {id: 4, windowId: 2, index: 0, url: page('popup/popup.html')},
+        ]});
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        await browser.sessions.setTabValue(1, 'groupId', 'g');
+        await browser.runtime.reload();
+
+        assert.equal(chrome.runtime.reloads.length, 1);
+        const [{tabs, local}] = chrome.runtime.reloads;
+        assert.deepEqual(tabs, ['https://a/', page('help/stg-unsupported-url.html?url=x')]);
+        assert.equal(local[STORAGE_KEY].tabs[1].values.groupId, 'g');
+        assert.deepEqual(chrome.runtime.sent, [{[INTERNAL_MESSAGE_KEY]: 'close-page'}]);
+    });
+
+    test('a normal window holding only interface pages gets a new tab first, so it stays open', async () => {
+        const chrome = createChrome({withHide: true, tabs: [
+            {id: 1, windowId: 1, index: 0, url: page('options/options.html'), active: true},
+            {id: 2, windowId: 2, index: 0, url: 'https://a/', active: true},
+        ]});
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        await browser.runtime.reload();
+
+        assert.deepEqual(chrome.runtime.reloads[0].tabs, ['https://a/', 'chrome://newtab/']);
+        assert.deepEqual(chrome.state.tabs.map(tab => tab.windowId).sort(), [1, 2]);
+    });
+
+    test('a page hands the reload to the worker', async () => {
+        const chrome = createChrome({withHide: true});
+        const {browser} = createBrowser(chrome, {isWorker: false});
+
+        await browser.runtime.reload();
+
+        assert.deepEqual(chrome.runtime.sent, [{[INTERNAL_MESSAGE_KEY]: 'reload'}]);
+        assert.equal(chrome.runtime.reloads.length, 0);
     });
 });
 

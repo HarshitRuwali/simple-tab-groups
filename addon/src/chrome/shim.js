@@ -1,7 +1,7 @@
 // the browser namespace of Firefox over chrome.* (docs/DESIGN-CHROME.md §1)
 
 import {SessionValueStore} from './session-values.js';
-import {TabStash, filterQuery, sortByWindowAndIndex} from './tab-stash.js';
+import {TabStash, filterQuery, sortByWindowAndIndex, STASH_PAGE} from './tab-stash.js';
 import {flushLocalStorage} from './local-storage.js';
 
 export const DEFAULT_COOKIE_STORE_ID = 'firefox-default';
@@ -348,6 +348,57 @@ function toPngIconPath(path) {
     }
 
     return PNG_ICONS;
+}
+
+// the pages of the add-on a reload closes: every one but the help pages, which a group may hold as its tabs, and the
+// marker pages of the stash windows; that is its interface (the popup, the manage and the options pages)
+const PAGES_KEPT_THROUGH_RELOAD = ['help/', STASH_PAGE];
+const PAGES_CLOSE_TIMEOUT = 2000;
+const PAGES_CLOSE_POLL = 50;
+
+export function isPageClosedByReload(url, baseUrl) {
+    return url.startsWith(baseUrl) && !PAGES_KEPT_THROUGH_RELOAD.some(path => url.startsWith(baseUrl + path));
+}
+
+// a page of the add-on that lives through runtime.reload keeps the add-on's renderer process alive, and the next
+// worker starts in that process; while the page is busy with the reload (its port and calls fail, its errors are
+// logged) the process takes in the unload and the load of the add-on late, the worker is evaluated against the
+// add-on that was unloaded, and Chromium never counts it as the add-on's worker: every call of it fails with "No SW"
+// until it stops 30 s later. Closing the interface pages first leaves nothing busy there (docs/DESIGN-CHROME.md §6)
+export async function closePagesBeforeReload(chrome, {timeout = PAGES_CLOSE_TIMEOUT} = {}) {
+    const baseUrl = chrome.runtime.getURL('');
+    const isClosed = url => isPageClosedByReload(url ?? '', baseUrl);
+
+    // a page that is not a tab (the popup of the action) closes itself
+    chrome.runtime.sendMessage({[INTERNAL_MESSAGE_KEY]: 'close-page'}).catch(() => {});
+
+    const allTabs = await chrome.tabs.query({});
+    const tabs = allTabs.filter(tab => isClosed(tab.url || tab.pendingUrl));
+
+    // a normal window left without a tab would close, the last one with the browser: it gets a new tab first
+    const normalWindows = await chrome.windows.getAll({windowTypes: ['normal']});
+
+    for (const {id} of normalWindows) {
+        if (tabs.some(tab => tab.windowId === id) && allTabs.every(tab => tab.windowId !== id || tabs.includes(tab))) {
+            await chrome.tabs.create({windowId: id}).catch(e => console.error('[chrome shim] new tab before reload', e));
+        }
+    }
+
+    await Promise.allSettled(tabs.map(tab => chrome.tabs.remove(tab.id)));
+
+    if (typeof chrome.runtime.getContexts !== 'function') {
+        return;
+    }
+
+    for (const deadline = Date.now() + timeout; Date.now() < deadline;) {
+        const pages = await chrome.runtime.getContexts({});
+
+        if (!pages.some(page => page.contextType !== 'BACKGROUND' && isClosed(page.documentUrl))) {
+            return;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, PAGES_CLOSE_POLL));
+    }
 }
 
 export function createBrowser(chrome, {isWorker}) {
@@ -988,6 +1039,8 @@ export function createBrowser(chrome, {isWorker}) {
                     return sessionValues[message.method](...message.args).then(value => ({value}));
                 } else if (kind === 'tabs') {
                     return tabs[message.method](...message.args);
+                } else if (kind === 'reload') {
+                    return runtime.reload();
                 }
 
                 throw new Error(`unknown request ${kind}`);
@@ -996,6 +1049,16 @@ export function createBrowser(chrome, {isWorker}) {
             answer.then(sendResponse, e => sendResponse(wrapError(e)));
 
             return true;
+        });
+    } else if (chrome.runtime?.onMessage && typeof location === 'object'
+        && isPageClosedByReload(location.href, chrome.runtime.getURL(''))) {
+        // the worker is about to reload the add-on: an interface page that is not a tab closes itself
+        chrome.runtime.onMessage.addListener((message, sender) => {
+            if (message?.[INTERNAL_MESSAGE_KEY] === 'close-page' && sender.id === chrome.runtime.id) {
+                window.close();
+            }
+
+            return false;
         });
     }
 
@@ -1164,8 +1227,15 @@ export function createBrowser(chrome, {isWorker}) {
             return Promise.resolve(null);
         },
 
-        // the writes not yet done would die with the worker
+        // the worker reloads the add-on: it closes the interface pages first, then writes what is pending, which would
+        // die with it (docs/DESIGN-CHROME.md §6)
         async reload() {
+            if (!ownsState) {
+                await chrome.runtime.sendMessage({[INTERNAL_MESSAGE_KEY]: 'reload'});
+                return;
+            }
+
+            await closePagesBeforeReload(chrome);
             await Promise.all([store?.flush(), flushLocalStorage()]);
             chrome.runtime.reload();
         },

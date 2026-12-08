@@ -341,24 +341,43 @@ def titles_of(groups, title):
     return sorted(filter(None, map(page_name, group.get("tabs", [])))) if group else None
 
 
-# a worker started while the previous one is going away may stay without the extension's APIs ("No SW"); it ends on its
-# own and the next event starts a working one: the popup page of the add-on is opened by the browser to send it
+def worker_inited(browser, args):
+    browser.sessions.clear()
+    workers = [t for t in browser.targets() if t["type"] == "service_worker" and t["url"].endswith(f"{args.extension_id}/background.js")]
+    if not workers:
+        return None, False
+    stg = Stg(browser)
+    inited = stg.ev("inited", "typeof localStorage === 'object' && Object.entries(localStorage).find(([k]) => k.endsWith('/inited'))?.[1] === 'true'", quiet=True) is True
+    if not inited:
+        browser.cdp.call("Target.detachFromTarget", {"sessionId": stg.sw})
+    return stg, inited
+
+
+# the worker after the reload of a restore has to work by itself: a worker evaluated against the unloaded add-on never
+# gets its APIs ("No SW") and lives 30 s (docs/DESIGN-CHROME.md §6), so it is looked for well inside that time
+def wait_reloaded_worker(browser, args, waited, deadline=10):
+    start = time.time()
+    while time.time() - start < deadline:
+        stg, inited = worker_inited(browser, args)
+        if inited:
+            record("the add-on runs again by itself after the restore reloaded it", True, {"seconds": round(time.time() - start + waited, 1)})
+            return stg
+        time.sleep(1)
+    record("the add-on runs again by itself after the restore reloaded it", False, {"seconds": round(time.time() - start + waited, 1)})
+    return recover_worker(browser, args)
+
+
+# the rest of the run still needs a working add-on: a page of it wakes the next worker once the broken one has stopped
 def recover_worker(browser, args, deadline=150):
     start = time.time()
     stg = None
     while time.time() - start < deadline:
-        browser.sessions.clear()
-        workers = [t for t in browser.targets() if t["type"] == "service_worker" and t["url"].endswith(f"{args.extension_id}/background.js")]
-        if workers:
-            stg = Stg(browser)
-            if stg.ev("inited", "typeof localStorage === 'object' && Object.entries(localStorage).find(([k]) => k.endsWith('/inited'))?.[1] === 'true'", quiet=True) is True:
-                record("the add-on runs again after the restore reloaded it", True, {"seconds": round(time.time() - start + 15)})
-                return stg
-            browser.cdp.call("Target.detachFromTarget", {"sessionId": stg.sw})
-        else:
+        stg, inited = worker_inited(browser, args)
+        if inited:
+            return stg
+        if stg is None:
             browser.cdp.call("Target.createTarget", {"url": f"chrome-extension://{args.extension_id}/popup/popup.html", "newWindow": True})
         time.sleep(5)
-    record("the add-on runs again after the restore reloaded it", False, {"seconds": deadline})
     return stg or Stg(browser)
 
 
@@ -549,7 +568,7 @@ def phase_import(args, profile, downloads):
             browser.cdp.call("Target.detachFromTarget", {"sessionId": session})
         browser.sessions.clear()
         time.sleep(15)
-        stg = recover_worker(browser, args)
+        stg = wait_reloaded_worker(browser, args, waited=15)
         stg.open_control_page()
         groups = wait_until(lambda: [g for g in stg.groups() if g["tabs"]] and stg.groups(), tries=30, delay=1) or []
         stg.stored_values("session values after the import")
@@ -708,4 +727,5 @@ def main():
     return 0 if all(r["ok"] for r in RESULTS) else 1
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
