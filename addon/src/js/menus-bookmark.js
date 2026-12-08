@@ -86,14 +86,16 @@ async function createMenus() {
         module: [MODULE_NAME, 'createNewGroup'],
     });
 
-    await Menus.createSeparator(PARENT_ID);
+    if (Containers.ARE_AVAILABLE) {
+        await Menus.createSeparator(PARENT_ID);
 
-    await Menus.create({
-        parentId: PARENT_ID,
-        title: Containers.TEMPORARY.name,
-        icon: Containers.TEMPORARY.iconUrl,
-        module: [MODULE_NAME, 'openInTemporaryContainer'],
-    });
+        await Menus.create({
+            parentId: PARENT_ID,
+            title: Containers.TEMPORARY.name,
+            icon: Containers.TEMPORARY.iconUrl,
+            module: [MODULE_NAME, 'openInTemporaryContainer'],
+        });
+    }
 }
 
 async function removeMenus() {

@@ -39,6 +39,7 @@ const shared = self[SHARED_KEY] ??= {
 };
 
 export const TEMPORARY = shared.TEMPORARY;
+export const ARE_AVAILABLE = !Constants.IS_CHROMIUM; // no containers in Chromium (docs/DESIGN-CHROME.md)
 const containers = shared.containers;
 const onChangedListeners = shared.onChangedListeners;
 const contextParams = new URL(import.meta.url).searchParams;

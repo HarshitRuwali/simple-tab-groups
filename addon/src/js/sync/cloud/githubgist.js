@@ -360,6 +360,10 @@ export default class GithubGist {
             });
 
             return new Response(stream, response);
+        } else if (typeof XMLHttpRequest === 'undefined') { // the service worker of Chromium has no XMLHttpRequest: no upload progress (docs/DESIGN-CHROME.md §4)
+            const response = await fetch(url, options);
+            this.#callProgress(0, 100, 100, progressFunc);
+            return response;
         } else { // POST, PATCH, ...
             // use XMLHttpRequest for upload progress
             // because fetch doesn't support upload progress now :(

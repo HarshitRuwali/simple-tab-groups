@@ -34,6 +34,15 @@ Zip file is located in `dist-zip` folder.
 
 Run from the root of the repository: the tests in `addon/test/*.test.js` with the test runner of Node.js, no browser needed.
 
+### Chrome and Ardia build: `npm run build-chrome`
+
+Builds a Manifest V3 version of the add-on for Chromium browsers into `dist-chrome`: Chrome 136+ and
+[Ardia](https://ardia.dev). Load it unpacked from `chrome://extensions` with developer mode on. In a
+browser that has `tabs.hide` (Ardia) the tabs of the other groups are hidden as in Firefox; in stock
+Chrome they wait in a minimized window. Containers, the sidebar, the native backup host, browser
+settings and tab thumbnails are Firefox only. How the build works and what differs:
+[docs/DESIGN-CHROME.md](docs/DESIGN-CHROME.md). The Firefox build is unchanged.
+
 ## Description
 
 Simple Tab Groups works across browser instances/windows too. If you select a group in another window, the selected window will jump to the foreground with the chosen group selected. You can even select the specific tab within that group in background browser windows. [GIF example](https://user-images.githubusercontent.com/7843031/33828871-806ccf6e-de76-11e7-9a0e-1ddfb97e878d.gif)

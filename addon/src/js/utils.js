@@ -161,12 +161,12 @@ export function isAvailableFavIconUrl(favIconUrl) {
     return availableFavIconUrlRegExp.test(favIconUrl ?? '');
 }
 
-const emptyUrls = new Set(['about:blank', 'about:newtab', 'about:home']);
+const emptyUrls = new Set(['about:blank', 'about:newtab', 'about:home', 'chrome://newtab/']);
 export function isUrlEmpty(url) {
     return emptyUrls.has(url);
 }
 
-const allowCreateUrlRegexp = /^(https?:|view-source:https?:|moz-extension:|about:blank)/; // the schemes whole: view-source:file: is refused by the browser (docs/BEHAVIOR-CREATE-TABS.md §16)
+const allowCreateUrlRegexp = new RegExp(`^(https?:|view-source:https?:|${RegExp.escape(Constants.EXTENSION_PROTOCOL)}|about:blank)`); // the schemes whole: view-source:file: is refused by the browser (docs/BEHAVIOR-CREATE-TABS.md §16)
 export function isUrlAllowToCreate(url) {
     return allowCreateUrlRegexp.test(url);
 }

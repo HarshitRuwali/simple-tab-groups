@@ -6,6 +6,7 @@
     "type": "module",
     "scripts": {
         "build": "webpack --mode production",
+        "build-chrome": "webpack --mode production --env target=chrome",
         "watch": "npm run build -- --watch",
         "build-zip": "node scripts/build-zip.js"
     },

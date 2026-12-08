@@ -36,6 +36,7 @@ export default {
     },
     data() {
         this.PAGES = Constants.PAGES;
+        this.IS_CHROMIUM = Constants.IS_CHROMIUM;
         this.DEFAULT_CONTAINER = Containers.DEFAULT;
         this.TEMPORARY_CONTAINER = Containers.TEMPORARY;
         this.GROUP_ICON_VIEW_TYPES = Constants.GROUP_ICON_VIEW_TYPES;
@@ -440,7 +441,8 @@ export default {
         </label>
     </div>
 
-    <div class="field">
+    <!-- no containers in Chromium (docs/DESIGN-CHROME.md) -->
+    <div v-if="!IS_CHROMIUM" class="field">
         <label class="label colon" v-text="lang('alwaysOpenTabsInContainer')"></label>
         <div class="field">
             <div class="control" :class="{'has-icons-left': group.newTabContainer !== DEFAULT_CONTAINER.cookieStoreId}">
@@ -501,7 +503,7 @@ export default {
     <details class="auto-move" :open="isExpandedAfterMoveBlock" @toggle="isExpandedAfterMoveBlock = $event.target.open">
         <summary v-text="lang('autoMoveIntoGroupTitle')"></summary>
 
-        <div class="field">
+        <div v-if="!IS_CHROMIUM" class="field">
             <label class="label colon" v-text="lang('catchTabContainers')"></label>
             <div class="checkboxes as-column containers">
                 <label v-for="container in {DEFAULT_CONTAINER, ...containers}" :key="container.cookieStoreId" class="checkbox" :disabled="isDisabledContainer(container.cookieStoreId)">

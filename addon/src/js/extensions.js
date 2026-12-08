@@ -1,5 +1,5 @@
 /*
-Extension pages: the browser serves them at moz-extension://<uuid>/…, the addon names them by the
+Extension pages: the browser serves them at moz-extension://<uuid>/… (chrome-extension://<id>/… in Chromium), the addon names them by the
 id of the extension, moz-extension://<id>/…, its own pages too. The uuid ↔ id map knows the
 enabled extensions only, a url without a pair in it stays as it is
 (docs/BEHAVIOR-CREATE-TABS.md §34, §36, §43).
@@ -25,8 +25,7 @@ export const {onEnabled, onDisabled, onInstalled, onUninstalled} = Listeners.man
 
 const logger = new Logger(Constants.MODULES.EXTENSIONS);
 const storage = localStorage.create(Constants.MODULES.EXTENSIONS);
-const MOZ_EXTENSION_PROTOCOL = 'moz-extension:';
-const MOZ_EXTENSION_URL_REGEXP = new RegExp(`^${RegExp.escape(MOZ_EXTENSION_PROTOCOL)}//([^/]+)`);
+const EXTENSION_URL_REGEXP = new RegExp(`^${RegExp.escape(Constants.EXTENSION_PROTOCOL)}//([^/]+)`);
 const OWN_ID = browser.runtime.id;
 
 const extensions = [];
@@ -142,7 +141,7 @@ export function isEnabled(id) {
 }
 
 export function isExtensionUrl(url) {
-    return url.startsWith(MOZ_EXTENSION_PROTOCOL);
+    return url.startsWith(Constants.EXTENSION_PROTOCOL);
 }
 
 export function isOwnUrl(url) {
@@ -227,11 +226,11 @@ export async function loadIconUrl(id, defaultUrl = null, size = 32) {
 }
 
 function extractHost(url) {
-    return MOZ_EXTENSION_URL_REGEXP.exec(url)?.[1];
+    return EXTENSION_URL_REGEXP.exec(url)?.[1];
 }
 
 function replaceHost(url, host) {
-    return url.replace(MOZ_EXTENSION_URL_REGEXP, () => `${MOZ_EXTENSION_PROTOCOL}//${host}`);
+    return url.replace(EXTENSION_URL_REGEXP, () => `${Constants.EXTENSION_PROTOCOL}//${host}`);
 }
 
 export function extractUUID(url) {

@@ -65,7 +65,8 @@ export default {
     ],
     data() {
         this.MANIFEST = Constants.MANIFEST;
-        this.IS_WINDOWS = Constants.IS_WINDOWS;
+        this.CAN_USE_HOST = Constants.IS_WINDOWS && !Constants.IS_CHROMIUM; // no native host in Chromium (docs/DESIGN-CHROME.md)
+        this.IS_CHROMIUM = Constants.IS_CHROMIUM;
 
         this.HOTKEY_ACTIONS = Constants.HOTKEY_ACTIONS;
         this.HOTKEY_ACTIONS_WITH_CUSTOM_GROUP = Constants.HOTKEY_ACTIONS_WITH_CUSTOM_GROUP;
@@ -664,7 +665,7 @@ export default {
         loadPermissions() {
             this.loadBookmarksPermissions();
 
-            if (this.IS_WINDOWS) {
+            if (this.CAN_USE_HOST) {
                 this.loadNativeMessagingPermissions();
             }
 
@@ -867,13 +868,13 @@ export default {
                 </div>
             </div>
 
-            <div class="field">
+            <div v-if="!IS_CHROMIUM" class="field">
                 <label class="checkbox">
                     <input :checked="permissions.browserSettings" @click="setPermissionsBrowserSettings" type="checkbox" />
                     <span v-text="lang('allowAccessToBrowserSettings')"></span>
                 </label>
             </div>
-            <div v-if="options.browserSettings" class="field ml-5">
+            <div v-if="options.browserSettings && !IS_CHROMIUM" class="field ml-5">
                 <div v-for="(schema, key) in BROWSER_SETTINGS_SCHEME" :key="key" class="field is-horizontal">
                     <div class="field-label is-normal">
                         <label class="label colon" v-text="lang(schema.title)"></label>
@@ -996,7 +997,7 @@ export default {
             </label>
         </div>
 
-        <div class="field is-horizontal">
+        <div v-if="!IS_CHROMIUM" class="field is-horizontal">
             <div class="field-label">
                 <label class="label colon" v-text="lang('temporaryContainerTitleDescription')"></label>
             </div>
@@ -1234,7 +1235,7 @@ export default {
                     </div>
                 </div>
 
-                <template v-if="IS_WINDOWS">
+                <template v-if="CAN_USE_HOST">
                     <div class="field is-horizontal">
                         <div class="field-label is-normal">
                             <label class="label colon" v-text="lang('backupLocation')"></label>
@@ -1330,7 +1331,7 @@ export default {
                         <span v-text="lang('restoreBackup')"></span>
                     </button>
                     <button
-                        v-if="IS_WINDOWS && permissions.nativeMessaging && hasHost"
+                        v-if="CAN_USE_HOST && permissions.nativeMessaging && hasHost"
                         @click="tryRestoreLastHostBackup"
                         class="button is-info is-soft"
                         :class="{'is-loading': loadingRestoreLastHostBackup}"

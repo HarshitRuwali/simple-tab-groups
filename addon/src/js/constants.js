@@ -1,6 +1,8 @@
 
 export const MANIFEST = Object.freeze(browser.runtime.getManifest());
 export const STG_BASE_URL = browser.runtime.getURL('');
+export const EXTENSION_PROTOCOL = new URL(STG_BASE_URL).protocol; // moz-extension: in Firefox, chrome-extension: in Chromium (docs/DESIGN-CHROME.md)
+export const IS_CHROMIUM = EXTENSION_PROTOCOL === 'chrome-extension:';
 export const NESTED_URL_KEYS = Object.freeze(['url', 'u', 'go']); // search keys in which pages of other add-ons keep a url
 export const BROWSER = await browser.runtime.getBrowserInfo();
 export const PLATFORM = await browser.runtime.getPlatformInfo();
@@ -76,7 +78,7 @@ export const PAGES = {
         UNSUPPORTED_URL: 'https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/Content_scripts',
     },
     isPopup: location.href === MANIFEST.browser_action.default_popup,
-    isSidebar: location.href === MANIFEST.sidebar_action.default_panel,
+    isSidebar: location.href === MANIFEST.sidebar_action?.default_panel, // no sidebar in Chromium (docs/DESIGN-CHROME.md)
     get isManage() {
         return location.href.startsWith(PAGES.MANAGE);
     },

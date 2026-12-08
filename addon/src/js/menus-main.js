@@ -29,7 +29,7 @@ export async function create(withExtra = true) {
     await MenusTab.create(withExtra);
     await MenusLink.create(withExtra);
 
-    if (withExtra) {
+    if (withExtra && Containers.ARE_AVAILABLE) {
         await Menus.create({
             id: REOPEN_TEMP_TABS_ID,
             title: Lang('reopenTabsWithTemporaryContainers'),

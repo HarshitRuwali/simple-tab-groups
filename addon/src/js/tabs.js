@@ -680,7 +680,7 @@ function prepareUrlForCreate(url) {
     const openInReaderMode = readerPageUrl !== url && readerPageUrl.startsWith('http');
     const pageUrl = openInReaderMode ? readerPageUrl : url;
 
-    if (!pageUrl || pageUrl === 'about:newtab' || pageUrl === 'about:home') { // both refused by tabs.create, a call without url opens the New Tab page (§16)
+    if (!pageUrl || pageUrl === 'about:newtab' || pageUrl === 'about:home' || pageUrl === 'chrome://newtab/') { // refused by tabs.create, a call without url opens the New Tab page (§16; Chromium's own, docs/DESIGN-CHROME.md)
         return {};
     }
 
@@ -1779,6 +1779,10 @@ async function tabsAction({action, ...params}, tabs, ...funcArgs) {
 
     if (schema.returnsTabs) {
         result.forEach(browserTabToAddon);
+    }
+
+    if (action === 'hide' || action === 'show') {
+        Cache.setLastTabsHidden(result.map(extractId), action === 'hide');
     }
 
     log.log(result.map(extractId), ')');

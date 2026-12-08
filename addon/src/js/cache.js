@@ -59,6 +59,18 @@ function setLastTabState(tab) {
     });
 }
 
+// the add-on's own hide and show move the hidden key of the diff base: their events are muted, or replayed after the
+// start when no handler was there yet, and the change is the add-on's either way (docs/DESIGN-CACHE.md §1)
+export function setLastTabsHidden(tabIds, hidden) {
+    for (const id of tabIds) {
+        const lastState = lastTabsState.get(id);
+
+        if (lastState) {
+            lastState.hidden = hidden;
+        }
+    }
+}
+
 // don't forget for pinned tabs events
 export function getRealTabStateChanged(tab) {
     let changeInfo = null;

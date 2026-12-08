@@ -11,8 +11,14 @@ the mirror (record.url, title, favIconUrl, cookieStoreId, openerTabId, session v
 record.requestedUrl
     = the address the tab was asked to load, until the load has an outcome; set by Tabs.create and onBeforeTabRequest, an empty address is never requested
 lastTabsState (the diff base of tabs.onUpdated)
-    = the state the last processed event left; a read seeds it only for a tab it does not know yet
+    = the state the last processed event left; a read seeds it only for a tab it does not know yet;
+      the add-on's own hide and show move its hidden key at their resolve (Cache.setLastTabsHidden)
 ```
+
+The own hide and show move the base because their events may reach the handler past the mute: at the
+start the handlers come after `init` has hidden tabs, and the last event kept meanwhile is replayed to
+the first handler (`DESIGN-LISTENERS.md` §2) with the skip flags long gone. Diffed against a base the
+hide did not move, that replay reads as the user hiding the tab, and the tab would lose its group.
 
 The group lists leave the pinned tabs out, the mirror does not: `Tabs.clearPinnedSessions` reads
 them with the session at the start of the add-on and at every window the browser opens, where the
