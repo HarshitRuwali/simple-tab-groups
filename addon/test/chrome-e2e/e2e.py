@@ -117,8 +117,17 @@ class Browser:
         self.port = args.port
         command = [args.browser, "--no-sandbox", f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                    "--password-store=basic", f"--remote-debugging-port={self.port}", "--remote-debugging-address=127.0.0.1",
-                   f"--load-extension={args.extension}", "--disable-features=DisableLoadExtensionCommandLineSwitch",
                    "--window-size=1280,860", *args.switch]
+        # a branded Chrome ignores --load-extension: the extension goes through the debugging pipe instead
+        pipe = None
+        if args.load_via_pipe:
+            command += ["--remote-debugging-pipe", "--enable-unsafe-extension-debugging"]
+            commands_read, commands_write = os.pipe()
+            replies_read, replies_write = os.pipe()
+            pipe = (commands_read, replies_write)
+            self.pipe_write, self.pipe_read = commands_write, replies_read
+        else:
+            command += [f"--load-extension={args.extension}", "--disable-features=DisableLoadExtensionCommandLineSwitch"]
         if restore:
             command.append("--restore-last-session")
         else:
@@ -129,7 +138,12 @@ class Browser:
         self.log_path = args.work / log_name
         self.log = open(self.log_path, "w")
         print("launch:", " ".join(command), flush=True)
-        self.process = subprocess.Popen(command, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        def attach_pipe():
+            os.dup2(pipe[0], 3)
+            os.dup2(pipe[1], 4)
+
+        self.process = subprocess.Popen(command, env=env, stdout=self.log, stderr=subprocess.STDOUT,
+                                        close_fds=not pipe, preexec_fn=attach_pipe if pipe else None)
         version = None
         for _ in range(90):
             time.sleep(1)
@@ -145,6 +159,19 @@ class Browser:
         print("Browser:", version.get("Browser"), flush=True)
         self.cdp = Socket(version["webSocketDebuggerUrl"])
         self.sessions = {}
+        if pipe:
+            loaded = self.pipe_call("Extensions.loadUnpacked", {"path": args.extension})
+            print("loaded through the pipe:", json.dumps(loaded)[:200], flush=True)
+
+    def pipe_call(self, method, params):
+        os.write(self.pipe_write, json.dumps({"id": 1, "method": method, "params": params}).encode() + b"\0")
+        reply = b""
+        while True:
+            reply += os.read(self.pipe_read, 65536)
+            for message in reply.split(b"\0")[:-1]:
+                parsed = json.loads(message)
+                if parsed.get("id") == 1:
+                    return parsed
 
     def targets(self):
         return self.cdp.call("Target.getTargets")["result"]["targetInfos"]
@@ -191,9 +218,13 @@ class Browser:
         return alive, bad
 
 
-def shoot_screen(args, name):
+def shoot_screen(args, name, raise_title=None):
     if not args.shots:
         return
+    # without a window manager a minimized window stays on top: the window of the shown group is raised first
+    if raise_title:
+        subprocess.run(["xdotool", "search", "--name", f"^{raise_title}", "windowraise"], capture_output=True, timeout=10)
+        time.sleep(0.5)
     target = args.shots / f"{name}.png"
     done = subprocess.run(["import", "-window", "root", str(target)], capture_output=True, text=True, timeout=30)
     print(f"screenshot {name}: {target if done.returncode == 0 else done.stderr.strip()}", flush=True)
@@ -215,10 +246,19 @@ def shoot_page(browser, session, args, name):
 class Stg:
     def __init__(self, browser):
         self.b = browser
-        self.sw, target = browser.attach(lambda t: t["type"] == "service_worker" and t["url"].startswith("chrome-extension://")
-                                         and t["url"].endswith("/background.js"))
+        self.sw, target = browser.attach(self.is_worker)
         self.id = target["url"].split("/")[2]
         self.page = None
+
+    # the worker of this add-on, not of another extension with a background.js (a component extension of Chrome)
+    def is_worker(self, target):
+        if target["type"] != "service_worker" or not target["url"].startswith("chrome-extension://") or not target["url"].endswith("/background.js"):
+            return False
+        session = self.b.sessions.get(target["targetId"])
+        if not session:
+            session = self.b.cdp.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True})["result"]["sessionId"]
+            self.b.sessions[target["targetId"]] = session
+        return self.b.ev(session, "name", "chrome.runtime.getManifest().short_name", quiet=True) == "STG"
 
     def ev(self, label, expression, quiet=False):
         return self.b.ev(self.sw, label, expression, quiet)
@@ -298,7 +338,7 @@ def recover_worker(browser, args, deadline=150):
     stg = None
     while time.time() - start < deadline:
         browser.sessions.clear()
-        workers = [t for t in browser.targets() if t["type"] == "service_worker" and t["url"].endswith("/background.js")]
+        workers = [t for t in browser.targets() if t["type"] == "service_worker" and t["url"].endswith(f"{args.extension_id}/background.js")]
         if workers:
             stg = Stg(browser)
             if stg.ev("inited", "typeof localStorage === 'object' && Object.entries(localStorage).find(([k]) => k.endsWith('/inited'))?.[1] === 'true'", quiet=True) is True:
@@ -376,7 +416,7 @@ def phase_build_groups(args, base, profile, downloads):
             record("the hidden tabs live out of the window, in its stash window",
                    not {"alpha-1", "alpha-2", "beta-1", "beta-2"} & set(strip["realTabsInWindow"])
                    and window_id not in strip["realWindowOfHidden"], strip)
-        shoot_screen(args, f"{args.label}-1-gamma-shown")
+        shoot_screen(args, f"{args.label}-1-gamma-shown", "gamma-")
         browser.cdp.call("Page.reload", {}, stg.page)
         time.sleep(3)
         stg.page, _ = browser.attach(lambda t: t["type"] == "page" and "/popup/popup.html" in t["url"])
@@ -389,7 +429,7 @@ def phase_build_groups(args, base, profile, downloads):
                bool(switched and switched.get("ok")) and set(strip["visible"]) >= {"alpha-1", "alpha-2"}
                and {"beta-1", "beta-2", "gamma-1"} <= set(strip["hidden"]) and not {"beta-1", "beta-2", "gamma-1"} & set(strip["visible"]),
                {"answer": switched, "strip": strip})
-        shoot_screen(args, f"{args.label}-2-alpha-shown")
+        shoot_screen(args, f"{args.label}-2-alpha-shown", "alpha-")
         browser.cdp.call("Page.reload", {}, stg.page)
         time.sleep(3)
         stg.page, _ = browser.attach(lambda t: t["type"] == "page" and "/popup/popup.html" in t["url"])
@@ -466,13 +506,13 @@ def phase_restart(args, profile, downloads, before):
                loaded == alpha_id and set(strip.get("visible", [])) >= {"alpha-1", "alpha-2"}
                and {"beta-1", "beta-2", "gamma-1", "moved-1"} <= set(strip.get("hidden", [])),
                {"windowGroup": loaded, "alpha": alpha_id, "strip": strip})
-        shoot_screen(args, f"{args.label}-3-after-restart")
+        shoot_screen(args, f"{args.label}-3-after-restart", "alpha-")
         switched = stg.act("switch to Beta after restart", {"action": "load-custom-group", "groupId": next((g["id"] for g in groups if clean_title(g["title"]) == "Beta"), None), "windowId": window_id[0]})
         time.sleep(2)
         strip = stg.strip(window_id[0])
         record("switching after a restart works", bool(switched and switched.get("ok"))
                and {"beta-1", "beta-2", "moved-1"} <= set(strip["visible"]) and {"alpha-1", "alpha-2", "gamma-1"} <= set(strip["hidden"]), strip)
-        shoot_screen(args, f"{args.label}-4-beta-after-restart")
+        shoot_screen(args, f"{args.label}-4-beta-after-restart", "beta-")
         errors = stg.errors()
         record("second run: the add-on saved no error", errors == [], errors)
     finally:
@@ -540,6 +580,7 @@ def main():
     parser.add_argument("--expect-mode", choices=["native", "stash-window"], required=True)
     parser.add_argument("--port", type=int, default=9341)
     parser.add_argument("--switch", action="append", default=[])
+    parser.add_argument("--load-via-pipe", action="store_true", help="load the extension with Extensions.loadUnpacked (a branded Chrome)")
     parser.add_argument("--debug", action="store_true", help="the add-on writes its debug log to the console")
     parser.add_argument("--seed-session", type=pathlib.Path, help="an Ardia session.json put into every data dir")
     args = parser.parse_args()
