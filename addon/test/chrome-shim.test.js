@@ -513,6 +513,26 @@ describe('the browser namespace over chrome', () => {
         assert.equal(await browser.sessions.getTabValue(1, 'groupId'), undefined);
     });
 
+    test('windows.update with only a title preface changes nothing and does not fail for a window that closed', async () => {
+        const chrome = createChrome({withHide: true, tabs: [{id: 1, windowId: 1, index: 0, url: 'https://a/'}]});
+        const updates = [];
+        chrome.windows.get = async id => {
+            if (id !== 1) {
+                throw new Error(`No window with id: ${id}.`);
+            }
+
+            return {id, type: 'normal'};
+        };
+        chrome.windows.update = async (id, properties) => updates.push([id, properties]);
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        assert.deepEqual(await browser.windows.update(1, {titlePreface: 'A - '}), {id: 1, type: 'normal'});
+        assert.equal(await browser.windows.update(7, {titlePreface: ''}), null);
+        assert.deepEqual(updates, []);
+    });
+
     test('a Firefox menu item lands in contextMenus, its children skipped with it', async () => {
         const chrome = createChrome({withHide: true});
         const {browser, release, ready} = createBrowser(chrome, {isWorker: true});

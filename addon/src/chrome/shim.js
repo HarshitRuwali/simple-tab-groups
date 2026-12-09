@@ -968,8 +968,10 @@ export function createBrowser(chrome, {isWorker}) {
         update(windowId, updateInfo = {}) {
             const properties = pickKeys(updateInfo, UPDATE_WINDOW_PROPERTIES);
 
+            // only keys Chromium has no counterpart for (titlePreface): nothing changes, so a window that closed meanwhile
+            // is no error (the Ardia app opens and closes windows of its own around the add-on)
             if (!Object.keys(properties).length) {
-                return chrome.windows.get(windowId);
+                return chrome.windows.get(windowId).catch(() => null);
             }
 
             return settled(chrome.windows.update(windowId, properties));

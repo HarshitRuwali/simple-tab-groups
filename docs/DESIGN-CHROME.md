@@ -106,7 +106,7 @@ pending first (§6).
 | `webRequestBlocking` | none: `webRequest.onBeforeRequest` is observed without blocking, so the catch rules still move a tab to its group, but a request is never cancelled; reopening in a container is gone with the containers |
 | `browserSettings`, `nativeMessaging` (the backup host) | none, the options are hidden |
 | `tabs.captureTab` | none: no thumbnails |
-| `windows.update({titlePreface})` | none: the window title has no group name |
+| `windows.update({titlePreface})` | none: the window title has no group name; an update with only it changes nothing and does not fail for a window that closed meanwhile |
 | `tabs.create({discarded, title, cookieStoreId, openInReaderMode})` | the tab is created loaded, the other keys are dropped |
 | `runtime.getBrowserInfo` | from `navigator.userAgentData` |
 | notifications | a png icon |
