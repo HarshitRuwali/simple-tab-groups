@@ -47,16 +47,22 @@ Two differences from Firefox are evened out by the layer:
 - `tabs.create({active: true})` and `tabs.update({active: true})` may resolve before the browser
   selects the tab; the layer waits for its `tabs.onActivated` (one second at most), so a `tabs.hide`
   of the previous active tab right after it is not refused.
-- The browser does not keep a tab hidden across a restart of the browser or a reload of the add-on.
-  The session values keep the hidden state of each tab (§3), and the layer hides those tabs again
-  before the add-on starts, as Firefox restores them.
+- The engine alone does not keep a tab hidden across a restart of the browser or a reload of the
+  add-on. The session values keep the hidden state of each tab (§3), and the layer hides those tabs
+  again before the add-on starts, as Firefox restores them. The Ardia app keeps them hidden through its
+  own restart (it saves which extension hid each tab and opens those tabs unloaded and hidden); there
+  the layer finds nothing to hide again, which `addon/test/chrome-e2e/e2e.py --app-mode --app-rehide off`
+  checks with the layer's step turned off.
 
-Seen in the Ardia engine with its GPUI app (`libardia_app.so`) on Linux, not in the add-on's hands:
-the app does not adopt a tab an extension creates ("the engine offered a tab … that this host doesn't
-adopt"), so such a tab never shows, and when one is selected the app keeps the tab it showed on
-screen, which `tabs.hide` then refuses for good although it is no longer active (the startup tab of a
-window, or the last tab of the group switched away from when the add-on selects a new tab of its own).
-The same engine without the app library has neither.
+Seen in the Ardia engine with its GPUI app (`libardia_app.so`) on Linux, not in the add-on's hands
+(engine a7be42a6431b with the app of 2026-12-09): every tab lives in an engine window of its own, so
+`windows.getAll` lists a window per tab and a tab the add-on creates or moves lands in a new window; a
+tab created as a new tab page (`tabs.create` without a url, or `chrome://newtab/`) is replaced at once
+and its id is gone; after a restart the app restores a shown tab that is not active without an engine
+tab, so the add-on does not see it until it is selected, and Chromium opens an extension page of the
+last session again beside the app's own copy. Earlier builds of the app did not adopt the tabs an
+extension creates and kept the tab it showed on screen when the add-on selected another; both are
+fixed there.
 
 **A browser without it (stock Chrome): the stash window.** A hidden tab lives in a minimized normal
 window of its home window, `chrome/stash.html` as its first tab (the marker, so a stash is known after
@@ -185,5 +191,9 @@ manifest and the bundle. The bundle check needs `dist-chrome`: `npm test` skips 
 drives a real browser over CDP under a display: it creates groups, switches them, moves a tab, renames
 and deletes, exports a backup, restarts the browser and imports the backup into a fresh profile (the
 worker after that reload has to work by itself), and checks the hidden state from `chrome.*`.
-`addon/test/chrome-e2e/reload-loop.py` imports a backup again and again and counts the workers that
+With `--app-mode` it drives the Ardia app instead: switching through the groups, checked in the
+extension API, the app's control socket and its sidebar; a quit through the control socket and a
+start on the same profile (hidden tabs stay hidden from the first moment, no tab twice, switching still
+works); only the tabs the extension opened left after the app's own tabs close; and the restore of a
+backup. `addon/test/chrome-e2e/reload-loop.py` imports a backup again and again and counts the workers that
 never got their APIs (§6). The header of each says how to run it.

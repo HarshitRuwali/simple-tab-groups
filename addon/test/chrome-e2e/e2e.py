@@ -2,7 +2,7 @@
 
 python3 -I e2e.py --browser <chrome binary> --extension <addon/dist-chrome> --work <scratch dir>
                  --expect-mode native|stash-window [--shots <dir>] [--switch <flag>]... [--load-via-pipe]
-                 [--seed-session <session.json>] [--app-mode] [--debug]
+                 [--seed-session <session.json>] [--app-mode [--app-phases <list>] [--app-rehide on|off]] [--debug]
 
 Runs under a display (xvfb-run) and needs xdotool and ImageMagick's import for the screen captures. Drives the add-on
 the way its pages do, with runtime.sendMessage from its own popup page opened in a popup window, and reads the truth
@@ -13,6 +13,11 @@ from chrome.* in the service worker. Prints CHECK lines and a SUMMARY, and exits
 --seed-session   an Ardia session.json put into every data dir (the Ardia app skips its onboarding with it)
 --app-mode       the Ardia app shows only the tabs it owns: groups of the pages the browser opens at start
 --debug          the debug log of the add-on goes to the browser log (with --switch=--enable-logging=stderr)
+--app-phases     with --app-mode, the phases to run: groups (switching through the groups), restart (quit through the
+                 control socket and start again on the same profile), crash (only the tabs the extension opened are
+                 left), import (a backup restored, the add-on reloads itself); all four by default
+--app-rehide     with --app-mode: off turns the layer's own re-hide after the restart off (a test switch), so the
+                 restart checks show what the browser kept by itself
 """
 
 import argparse
@@ -30,9 +35,11 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 
 RESULTS = []
+CDP_TIMEOUT = 60
 PAGE_NAMES = ["alpha-1", "alpha-2", "beta-1", "beta-2", "gamma-1", "delta-1", "moved-1"]
 
 
@@ -41,7 +48,7 @@ class Socket:
         rest = url[len("ws://"):]
         host_port, _, path = rest.partition("/")
         host, _, port = host_port.partition(":")
-        self.sock = socket.create_connection((host, int(port)), timeout=60)
+        self.sock = socket.create_connection((host, int(port)), timeout=CDP_TIMEOUT)
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f"GET /{path} HTTP/1.1\r\nHost: {host_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -140,7 +147,8 @@ class Browser:
         if restore:
             command.append("--restore-last-session")
         else:
-            command += getattr(args, "start_urls", None) or ["about:blank"]
+            start_urls = getattr(args, "start_urls", None)
+            command += ["about:blank"] if start_urls is None else start_urls
         env = dict(os.environ, ARDIA_DATA_DIR=str(profile.parent), XDG_RUNTIME_DIR=str(profile.parent),
                    ARDIA_REMOTE_DEBUGGING_PORT=str(self.port), HOME=str(profile.parent / "home"))
         (profile.parent / "home").mkdir(exist_ok=True)
@@ -166,8 +174,10 @@ class Browser:
         if not version:
             raise RuntimeError(f"no CDP endpoint; exit {self.process.poll()}\n{self.log_path.read_text()[-3000:]}")
         print("Browser:", version.get("Browser"), flush=True)
-        self.cdp = Socket(version["webSocketDebuggerUrl"])
+        self.endpoint = version["webSocketDebuggerUrl"]
+        self.cdp = Socket(self.endpoint)
         self.sessions = {}
+        self.timeouts = []
         if pipe:
             loaded = self.pipe_call("Extensions.loadUnpacked", {"path": args.extension})
             print("loaded through the pipe:", json.dumps(loaded)[:200], flush=True)
@@ -198,8 +208,21 @@ class Browser:
             time.sleep(0.5)
         raise RuntimeError("target not found")
 
+    # a target that never answers (a worker evaluated before its add-on was ready) leaves the connection mid-message:
+    # the driver starts a new one, and the caller attaches again
+    def reconnect(self, label):
+        self.timeouts.append(label)
+        print(f"CDP: no answer to {label} in {CDP_TIMEOUT} s, connecting again", flush=True)
+        self.cdp.sock.close()
+        self.cdp = Socket(self.endpoint)
+        self.sessions.clear()
+
     def ev(self, session, label, expression, quiet=False):
-        reply = self.cdp.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True}, session)
+        try:
+            reply = self.cdp.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "returnByValue": True}, session)
+        except TimeoutError:
+            self.reconnect(label)
+            return {"cdp": "timeout"}
         result = reply.get("result", {})
         if "exceptionDetails" in result:
             details = result["exceptionDetails"]
@@ -281,6 +304,8 @@ class Stg:
             inited = self.ev("inited", "Object.entries(localStorage).find(([k]) => k.endsWith('/inited'))?.[1] ?? null", quiet=True)
             if inited == "true":
                 return True
+            if isinstance(inited, dict) and "cdp" in inited:
+                self.sw, _ = self.b.attach(self.is_worker)
             time.sleep(0.5)
         self.ev("inited (timeout)", "Object.keys(localStorage)")
         return False
@@ -291,7 +316,7 @@ class Stg:
                 f"chrome.windows.create({{url: '{url}', type: 'popup', width: 440, height: 640, left: 820, top: 40, focused: false}}).then(w => w.id)")
         self.page, _ = self.b.attach(lambda t: t["type"] == "page" and t["url"].startswith(url))
         for _ in range(60):
-            if self.b.ev(self.page, "popup ready", "document.querySelector('#loading') === null || getComputedStyle(document.querySelector('#loading')).display === 'none'", quiet=True):
+            if self.b.ev(self.page, "popup ready", "typeof browser !== 'undefined' && (document.querySelector('#loading') === null || getComputedStyle(document.querySelector('#loading')).display === 'none')", quiet=True):
                 break
             time.sleep(0.5)
 
@@ -584,35 +609,130 @@ def phase_import(args, profile, downloads):
         record("third run: no crash line in the log", alive and not bad, bad[:5])
 
 
-def control_rows(socket_path):
-    """The tabs of the Ardia app as its control socket lists them: [title, hidden]."""
+def control(socket_path, method, params=None, timeout=10):
+    """One call on the control socket of the Ardia app: its result, or {"error": ...}."""
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(10)
+    client.settimeout(timeout)
     try:
         client.connect(str(socket_path))
-        client.sendall((json.dumps({"id": 7, "method": "tabs.list", "params": {}}) + "\n").encode())
+        client.sendall((json.dumps({"id": 7, "method": method, "params": params or {}}) + "\n").encode())
         data = b""
-        deadline = time.time() + 10
+        deadline = time.time() + timeout
         while time.time() < deadline:
-            data += client.recv(65536)
+            chunk = client.recv(1 << 20)
+            if not chunk:
+                break
+            data += chunk
             for line in data.split(b"\n"):
                 try:
                     reply = json.loads(line)
                 except ValueError:
                     continue
                 if reply.get("id") == 7:
-                    return [[row.get("title") or row.get("url"), row.get("hidden")] for row in reply.get("result", [])]
+                    return reply.get("result") if "result" in reply else {"error": reply.get("error")}
+        return {"error": "no answer"}
     except OSError as problem:
-        return f"control socket: {problem}"
+        return {"error": f"control socket: {problem}"}
     finally:
         client.close()
 
 
-# the Ardia app shows only the tabs it owns: the pages are opened by the browser at start, and the groups are made of them
+def control_rows(socket_path):
+    """The tabs of the Ardia app as its control socket lists them: [name, hidden], name the test page or the url."""
+    rows = control(socket_path, "tabs.list")
+    if not isinstance(rows, list):
+        return f"control socket: {rows}"
+    return [[page_name(row) or row.get("title") or row.get("url"), row.get("hidden")] for row in rows]
+
+
+def control_tabs(socket_path):
+    rows = control(socket_path, "tabs.list")
+    return rows if isinstance(rows, list) else []
+
+
+# the sidebar of the app leaves out the tabs an extension hides (their workspace nodes say hidden: true)
+def sidebar_names(socket_path):
+    tree = control(socket_path, "workspace")
+    names = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("type") == "tab":
+                names.append([page_name(node) or node.get("url"), bool(node.get("hidden"))])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(tree)
+    return [name for name, hidden in names if not hidden], [name for name, hidden in names if hidden]
+
+
+def page_counts(names):
+    counts = {}
+    for name in names:
+        if name in PAGE_NAMES:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+# quits the app the way a person does (its control socket), so it saves its session, and waits for the process to end
+def quit_app(browser, sock, label):
+    answer = control(sock, "quit")
+    try:
+        browser.process.wait(timeout=60)
+        exited = True
+    except subprocess.TimeoutExpired:
+        exited = False
+    alive, bad = browser.stop()
+    record(f"{label}: the app quits cleanly through its control socket", exited and browser.process.returncode == 0 and not bad,
+           {"answer": answer, "exit": browser.process.returncode, "crash": bad[:5]})
+
+
+GROUP_PAGES = {"Alpha": ["alpha-1", "alpha-2"], "Beta": ["beta-1", "beta-2"], "Gamma": ["gamma-1"]}
+
+
+def app_group_parts(stg, sock, window_id, shown):
+    """Each part of "the shown group's tabs are visible, every other group's are hidden", with the evidence."""
+    strip = stg.strip(window_id)
+    rows = control_rows(sock)
+    visible_rows, _ = sidebar_names(sock)
+    others = {name for title, names in GROUP_PAGES.items() if title != shown for name in names}
+    own = set(GROUP_PAGES[shown])
+    rows = rows if isinstance(rows, list) else []
+    row_hidden = {name for name, hidden in rows if hidden}
+    row_shown = {name for name, hidden in rows if not hidden}
+    parts = {
+        "hidden in the extension API": others <= set(strip["nativeHidden"]) and not others & set(strip["visible"]),
+        "hidden in the app": others <= row_hidden and not others & row_shown,
+        "absent from the sidebar": not others & set(visible_rows),
+        "shown group visible in the extension API": own <= set(strip["visible"]),
+        "shown group visible in the app and its sidebar": own <= row_shown and own <= set(visible_rows),
+    }
+    return parts, {"strip": strip, "control": rows, "sidebar": visible_rows}
+
+
+def app_group_check(stg, sock, window_id, shown, label):
+    parts, evidence = app_group_parts(stg, sock, window_id, shown)
+    ok = all(parts.values())
+    record(label, ok, {"failed": [name for name, passed in parts.items() if not passed], **evidence})
+    return ok
+
+
+def switch_group(stg, groups, window_id, title):
+    answer = stg.act(f"switch to {title}", {"action": "load-custom-group", "groupId": groups[title], "windowId": window_id})
+    time.sleep(2)
+    return answer
+
+
+# the Ardia app: the pages are opened by the browser at start, and the groups are made of them; switching goes through all
+# three groups and back, then the app quits with Alpha shown
 def phase_app(args, base, profile, downloads):
     args.start_urls = [f"{base}/{name}.html" for name in ("alpha-1", "alpha-2", "beta-1", "beta-2", "gamma-1")]
     browser = Browser(args, profile, downloads, "browser-app.log", restore=False)
     sock = profile.parent / "ArdiaControl.sock"
+    quitted = False
     try:
         stg = Stg(browser)
         record("app: the add-on finishes init", stg.wait_inited(), stg.id)
@@ -624,42 +744,180 @@ def phase_app(args, base, profile, downloads):
         print("app tabs:", tabs, flush=True)
         stg.open_control_page()
         groups = {}
-        for title, names in (("Alpha", ["alpha-1", "alpha-2"]), ("Beta", ["beta-1", "beta-2"]), ("Gamma", ["gamma-1"])):
+        for title, names in GROUP_PAGES.items():
             answer = stg.act(f"create group {title}", {"action": "add-new-group", "title": title, "windowId": window_id, "tabIds": [ids[n] for n in names]})
             groups[title] = (answer or {}).get("group", {}).get("id")
             time.sleep(2)
-        strip = stg.strip(window_id)
-        rows = control_rows(sock)
-        print("app control rows:", rows, flush=True)
-        record("app: with Gamma shown the tabs of Alpha and Beta are hidden, in the extension API and in the app",
-               {"alpha-1", "alpha-2", "beta-1", "beta-2"} <= set(strip["nativeHidden"]) and "gamma-1" in strip["visible"]
-               and isinstance(rows, list) and all(hidden for title, hidden in rows if title and title[:4] in ("alph", "beta")),
-               {"strip": strip, "control": rows})
+        app_group_check(stg, sock, window_id, "Gamma", "app: with Gamma shown the tabs of Alpha and Beta are hidden, in the extension API, the app and its sidebar")
         shoot_screen(args, f"{args.label}-app-1-gamma-shown")
-        stg.act("switch to Alpha", {"action": "load-custom-group", "groupId": groups["Alpha"], "windowId": window_id})
-        time.sleep(2)
-        strip = stg.strip(window_id)
-        rows = control_rows(sock)
-        stg.ev("app: hide gamma-1 again, ten times a second for 3 s", f"""(async () => {{
-            const log = [];
-            for (let i = 0; i < 30; i++) {{
-                const tab = await chrome.tabs.get({ids['gamma-1']});
-                if (tab.hidden) break;
-                const r = await chrome.tabs.hide([{ids['gamma-1']}]);
-                log.push([i, tab.active, r.length]);
-                await new Promise(res => setTimeout(res, 100));
-            }}
-            return log.slice(-3).concat([log.length]);
-        }})()""")
-        record("app: switching to Alpha shows its tabs and hides the others",
-               {"beta-1", "beta-2", "gamma-1"} <= set(strip["nativeHidden"]) and {"alpha-1", "alpha-2"} <= set(strip["visible"]),
-               {"strip": strip, "control": rows})
-        shoot_screen(args, f"{args.label}-app-2-alpha-shown")
+        for step, title in enumerate(("Alpha", "Beta", "Gamma", "Alpha"), 2):
+            answer = switch_group(stg, groups, window_id, title)
+            ok = app_group_check(stg, sock, window_id, title, f"app: switching to {title} shows its tabs and hides the others (step {step - 1})")
+            if not ok or not (answer or {}).get("ok"):
+                print(f"switch answer: {answer}", flush=True)
+            shoot_screen(args, f"{args.label}-app-{step}-{title.lower()}-shown")
         errors = stg.errors()
         record("app: the add-on saved no error", errors == [], errors)
+        expected = {"windowGroup": groups["Alpha"], "groups": groups}
+        if args.debug:
+            stg.ev("debug log of the add-on through the restart", "chrome.storage.local.set({'chromeShim:debugAddon': true}).then(() => 'on')")
+        if args.app_rehide == "off":
+            stg.ev("turn the re-hide of the layer off for the next start", "chrome.storage.local.set({'chromeShim:testNoRehide': true}).then(() => 'off')")
+        stg.ev("close the control page", "chrome.windows.getAll({windowTypes: ['popup']}).then(w => Promise.all(w.map(x => chrome.windows.remove(x.id)))).then(() => 'closed')")
+        time.sleep(2)
+        quit_app(browser, sock, "app")
+        quitted = True
+        return expected
+    finally:
+        if not quitted:
+            alive, bad = browser.stop()
+            record("app: no crash line in the log", alive and not bad, bad[:5])
+
+
+def sample_control_rows(sock, stop, samples):
+    while not stop.is_set():
+        rows = control_rows(sock)
+        if isinstance(rows, list) and rows:
+            samples.append([round(time.time(), 2), rows])
+        time.sleep(0.2)
+
+
+# the app restores its own session: the tabs of the groups not shown stay hidden, in the extension API, the app and the
+# sidebar, with no tab twice; with --app-rehide off the layer does not hide them again, so the browser kept them hidden
+def phase_app_restart(args, base, profile, downloads, expected):
+    args.start_urls = []
+    sock = profile.parent / "ArdiaControl.sock"
+    stop, samples = threading.Event(), []
+    sampler = threading.Thread(target=sample_control_rows, args=(sock, stop, samples), daemon=True)
+    sampler.start()
+    browser = Browser(args, profile, downloads, "browser-app-restart.log", restore=False)
+    label = f"app restart (re-hide of the layer {args.app_rehide})"
+    try:
+        stg = Stg(browser)
+        record(f"{label}: the add-on starts again", stg.wait_inited(), stg.id)
+        time.sleep(3)
+        stop.set()
+        hidden_names = {name for title, names in GROUP_PAGES.items() if title != "Alpha" for name in names}
+        shown_while_starting = sorted({name for _, rows in samples for name, hidden in rows if name in hidden_names and not hidden})
+        record(f"{label}: from the first moment the app answers, no tab of Beta or Gamma is shown in it",
+               bool(samples) and not shown_while_starting, {"samples": len(samples), "shown": shown_while_starting, "first": samples[:1]})
+        if args.app_rehide == "off":
+            start_tabs = stg.ev("tabs as the browser gave them before the add-on ran", "chrome.storage.local.get('chromeShim:testStartTabs').then(r => r['chromeShim:testStartTabs'] ?? null)")
+            start_hidden = {page_name(t) for t in start_tabs or [] if t.get("hidden")}
+            would_hide = [page_name(t) or t.get("url") for t in start_tabs or [] if t.get("wouldHideAgain")]
+            record(f"{label}: the browser had the tabs of Beta and Gamma hidden before the add-on ran",
+                   start_tabs is not None and hidden_names <= start_hidden and not would_hide, {"startTabs": start_tabs, "wouldHideAgain": would_hide})
+        window_ids = stg.ev("windows after the restart", "chrome.windows.getAll({windowTypes: ['normal']}).then(w => w.map(x => x.id))") or []
+        window_group = {w: stg.ev("group of the window", f"browser.sessions.getWindowValue({w}, 'groupId')") for w in window_ids}
+        window_id = next((w for w, g in window_group.items() if g == expected["windowGroup"]), window_ids[0] if window_ids else None)
+        record(f"{label}: the window shows Alpha again", window_group.get(window_id) == expected["windowGroup"], window_group)
+        print("app rows after the restart:", [[page_name(row) or row.get("url"), row.get("page"), row.get("hidden"), row.get("window")] for row in control_tabs(sock)], flush=True)
+        print("extension tabs after the restart:", stg.ev("tabs", "chrome.tabs.query({}).then(t => t.map(x => [x.id, x.windowId, x.url || x.pendingUrl, x.hidden, x.discarded, x.status]))", quiet=True), flush=True)
+        parts, evidence = app_group_parts(stg, sock, window_id, "Alpha")
+        for name, passed in parts.items():
+            record(f"{label}: Beta and Gamma {name}" if "shown group" not in name else f"{label}: Alpha, the {name}", passed, evidence)
+        shoot_screen(args, f"{args.label}-app-restart-{args.app_rehide}-alpha-shown")
+        api_names = stg.ev("tabs by page", "chrome.tabs.query({}).then(t => t.map(x => (x.url || x.pendingUrl || '').match(/\\/([a-z]+-\\d)\\.html$/)?.[1]).filter(Boolean))") or []
+        rows = control_rows(sock)
+        api_counts, row_counts = page_counts(api_names), page_counts([name for name, _ in rows] if isinstance(rows, list) else [])
+        pages = [name for names in GROUP_PAGES.values() for name in names]
+        record(f"{label}: no tab twice, in the extension API and in the app",
+               all(api_counts.get(n) == 1 for n in pages) and all(row_counts.get(n) == 1 for n in pages), {"api": api_counts, "app": row_counts})
+        stg.open_control_page()
+        for title in ("Beta", "Gamma", "Alpha"):
+            switch_group(stg, expected["groups"], window_id, title)
+            app_group_check(stg, sock, window_id, title, f"{label}: switching to {title} after the restart works")
+        shoot_screen(args, f"{args.label}-app-restart-{args.app_rehide}-after-switching")
+        errors = stg.errors()
+        record(f"{label}: the add-on saved no error", errors == [], errors)
+    finally:
+        stop.set()
+        alive, bad = browser.stop()
+        record(f"{label}: no crash line in the log", alive and not bad, bad[:5])
+
+
+# the tabs the extension opens are the app's tabs too: with the app's own tabs closed only they are left, and the browser
+# lives on with them
+def phase_app_crash(args, base, profile, downloads):
+    args.start_urls = [f"{base}/{name}.html" for name in ("alpha-1", "alpha-2")]
+    browser = Browser(args, profile, downloads, "browser-app-crash.log", restore=False)
+    sock = profile.parent / "ArdiaControl.sock"
+    try:
+        stg = Stg(browser)
+        record("app crash case: the add-on finishes init", stg.wait_inited(), stg.id)
+        wait_until(lambda: {"alpha-1", "alpha-2"} <= {name for name, _ in control_rows(sock) if isinstance(name, str)} or None, tries=40)
+        own = [row for row in control_tabs(sock)]
+        print("app's own tabs:", [[row.get("id"), page_name(row) or row.get("url")] for row in own], flush=True)
+        window_id = stg.ev("main window", "chrome.windows.getAll({windowTypes: ['normal']}).then(w => w[0].id)")
+        created = stg.ev("the extension opens beta-1, beta-2 and gamma-1", f"""Promise.all(['beta-1', 'beta-2', 'gamma-1'].map(name =>
+            chrome.tabs.create({{windowId: {window_id}, url: '{base}/' + name + '.html', active: false}}))).then(t => t.map(x => x.id))""")
+        adopted = wait_until(lambda: (lambda names: names if {"beta-1", "beta-2", "gamma-1"} <= names else None)(
+            {name for name, _ in control_rows(sock) if isinstance(name, str)}), tries=40)
+        record("app crash case: the app lists the tabs the extension opened", bool(adopted), control_rows(sock))
+        extension_ids = {row.get("id") for row in control_tabs(sock)} - {row.get("id") for row in own}
+        closed = [[page_name(row) or row.get("url"), control(sock, "close_tab", {"tab": row["id"]})] for row in own if row.get("id") not in extension_ids]
+        print("closed the app's own tabs:", closed, flush=True)
+        time.sleep(10)
+        rows = control_rows(sock)
+        left = {name for name, _ in rows} if isinstance(rows, list) else set()
+        alive = browser.process.poll() is None
+        record("app crash case: with only the extension's tabs left the browser lives 10 s",
+               alive and isinstance(rows, list) and not {"alpha-1", "alpha-2"} & left and {"beta-1", "beta-2", "gamma-1"} <= left,
+               {"alive": alive, "control": rows})
+        shoot_screen(args, f"{args.label}-app-crash-only-extension-tabs")
+        switches = []
+        for tab_id in created or []:
+            stg.ev("switch to an extension tab", f"chrome.tabs.update({tab_id}, {{active: true}}).then(t => t.id)", quiet=True)
+            time.sleep(1)
+            active_api = stg.ev("active", f"chrome.tabs.get({tab_id}).then(t => t.active)", quiet=True)
+            active_app = [page_name(row) for row in control_tabs(sock) if row.get("active")]
+            switches.append([tab_id, active_api, active_app])
+        names = ["beta-1", "beta-2", "gamma-1"]
+        record("app crash case: switching between the extension's tabs works",
+               len(switches) == 3 and all(api is True and names[i] in app for i, (_, api, app) in enumerate(switches)), switches)
     finally:
         alive, bad = browser.stop()
-        record("app: no crash line in the log", alive and not bad, bad[:5])
+        record("app crash case: no crash line in the log", alive and not bad, bad[:5])
+
+
+# the add-on reloads itself after a restore of a backup: the next worker has to work by itself in the app too
+def phase_app_import(args, base, profile, downloads):
+    args.start_urls = [f"{base}/delta-1.html"]
+    browser = Browser(args, profile, downloads, "browser-app-import.log", restore=False)
+    sock = profile.parent / "ArdiaControl.sock"
+    page = lambda name: {"url": f"{base}/{name}.html", "title": name}
+    backup = {"groups": [{"title": title, "tabs": [page(name) for name in names]} for title, names in GROUP_PAGES.items()]}
+    try:
+        stg = Stg(browser)
+        record("app import: a fresh profile starts", stg.wait_inited(), stg.id)
+        args.extension_id = stg.id
+        stg.open_control_page()
+        stg.b.ev(stg.page, "import the backup", f"browser.runtime.sendMessage({{action: 'BG.restoreBackup', args: [{json.dumps(backup)}, true], breadcrumbs: {{name: 'Error', message: 'import', stack: ''}}}}).catch(e => String(e)); 'sent'")
+        for session in list(browser.sessions.values()):
+            browser.cdp.call("Target.detachFromTarget", {"sessionId": session})
+        browser.sessions.clear()
+        time.sleep(15)
+        stg = wait_reloaded_worker(browser, args, waited=15)
+        stg.open_control_page()
+        groups = wait_until(lambda: [g for g in stg.groups() if g["tabs"]] and stg.groups(), tries=30, delay=1) or []
+        restored = {clean_title(g["title"]): titles_of(groups, clean_title(g["title"])) for g in groups}
+        record("app import: the groups come back with their tabs", sorted(restored) == sorted(GROUP_PAGES)
+               and all(set(names) <= set(restored.get(title) or []) for title, names in GROUP_PAGES.items()), restored)
+        window_groups = {w: stg.ev("group of the window", f"browser.sessions.getWindowValue({w}, 'groupId')", quiet=True)
+                         for w in stg.ev("windows", "chrome.windows.getAll({windowTypes: ['normal']}).then(w => w.map(x => x.id))") or []}
+        shown = {clean_title(g["title"]) for g in groups if g["id"] in window_groups.values()}
+        api = stg.ev("hidden state by page", "chrome.tabs.query({}).then(t => t.map(x => [(x.url || x.pendingUrl || '').match(/\\/([a-z]+-\\d)\\.html$/)?.[1], x.hidden]).filter(x => x[0]))") or []
+        rows = control_rows(sock)
+        app = {name: hidden for name, hidden in rows} if isinstance(rows, list) else {}
+        not_shown = {name for title, names in GROUP_PAGES.items() if title not in shown for name in names}
+        record("app import: the tabs of the groups no window shows are hidden, and the app agrees with the extension API on every tab",
+               all(dict(api).get(name) is True and app.get(name) is True for name in not_shown)
+               and all(app.get(name) == hidden for name, hidden in api),
+               {"shown": sorted(shown), "api": api, "control": rows})
+        shoot_screen(args, f"{args.label}-app-import")
+    finally:
+        alive, bad = browser.stop()
+        record("app import: no crash line in the log", alive and not bad, bad[:5])
 
 
 def seed_profile(profile, downloads, seed_session=None):
@@ -688,6 +946,8 @@ def main():
     parser.add_argument("--port", type=int, default=9341)
     parser.add_argument("--switch", action="append", default=[])
     parser.add_argument("--app-mode", action="store_true", help="the Ardia app: groups of the tabs the browser opened at start")
+    parser.add_argument("--app-phases", default="groups,restart,crash,import", help="the app phases to run, comma separated")
+    parser.add_argument("--app-rehide", choices=["on", "off"], default="on", help="the layer hides the hidden tabs again after the app restarts")
     parser.add_argument("--load-via-pipe", action="store_true", help="load the extension with Extensions.loadUnpacked (a branded Chrome)")
     parser.add_argument("--debug", action="store_true", help="the add-on writes its debug log to the console")
     parser.add_argument("--seed-session", type=pathlib.Path, help="an Ardia session.json put into every data dir")
@@ -709,7 +969,24 @@ def main():
 
     try:
         if args.app_mode:
-            phase_app(args, base, profile, downloads)
+            phases = set(args.app_phases.split(","))
+
+            def run(name, phase, *phase_args):
+                try:
+                    return phase(*phase_args)
+                except Exception as problem:
+                    traceback.print_exc()
+                    record(f"app {name}: the phase finished without an exception", False, repr(problem))
+            expected = run("groups", phase_app, args, base, profile, downloads) if phases & {"groups", "restart"} else None
+            if expected and "restart" in phases:
+                run("restart", phase_app_restart, args, base, profile, downloads, expected)
+            for name, phase in (("crash", phase_app_crash), ("import", phase_app_import)):
+                if name not in phases:
+                    continue
+                other = args.work / name / "Chromium"
+                seed_profile(other, downloads, args.seed_session)
+                os.chmod(other.parent, 0o700)
+                run(name, phase, args, base, other, downloads)
             return 0 if all(r["ok"] for r in RESULTS) else 1
         before, _ = phase_build_groups(args, base, profile, downloads)
         phase_restart(args, profile, downloads, before)

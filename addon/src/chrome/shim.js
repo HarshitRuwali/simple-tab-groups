@@ -401,6 +401,25 @@ export async function closePagesBeforeReload(chrome, {timeout = PAGES_CLOSE_TIME
     }
 }
 
+// a test switch (addon/test/chrome-e2e/e2e.py --app-rehide off): the layer does not hide the tabs again at its start, and
+// keeps what the browser reported for every tab before the add-on ran, to show that the browser kept them hidden itself
+export const TEST_NO_REHIDE_KEY = 'chromeShim:testNoRehide';
+export const TEST_START_TABS_KEY = 'chromeShim:testStartTabs';
+
+async function rehideTurnedOffForTest(chrome, tabsToHideAgain) {
+    if (!(await chrome.storage.local.get(TEST_NO_REHIDE_KEY))[TEST_NO_REHIDE_KEY]) {
+        return false;
+    }
+
+    const tabs = await chrome.tabs.query({});
+    await chrome.storage.local.set({[TEST_START_TABS_KEY]: tabs.map(tab => ({
+        url: tab.url || tab.pendingUrl,
+        hidden: tab.hidden === true,
+        wouldHideAgain: tabsToHideAgain.includes(tab.id),
+    }))});
+    return true;
+}
+
 export function createBrowser(chrome, {isWorker}) {
     const hasNativeHide = typeof chrome.tabs?.hide === 'function';
     const hasNativeSessionValues = typeof chrome.sessions?.setTabValue === 'function';
@@ -413,7 +432,7 @@ export function createBrowser(chrome, {isWorker}) {
 
         // Firefox keeps a hidden tab hidden through a restart and a reload of the add-on: the browser does not, the layer
         // hides them again before the add-on starts (docs/DESIGN-CHROME.md §2)
-        if (hasNativeHide && store?.tabsToHideAgain.length) {
+        if (hasNativeHide && store && !await rehideTurnedOffForTest(chrome, store.tabsToHideAgain) && store.tabsToHideAgain.length) {
             await chrome.tabs.hide(store.tabsToHideAgain).catch(e => console.error('[chrome shim] hide again', e));
         }
 
