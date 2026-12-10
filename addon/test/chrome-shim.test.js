@@ -231,6 +231,55 @@ describe('session values: matching the records of the previous browser session',
         assert.deepEqual(result.windows[7].values, {groupId: 'g1'});
     });
 
+    test('a New Tab that comes back under another empty address still anchors its window', () => {
+        const state = {
+            tabs: {
+                1: {url: 'chrome://newtab/', windowId: 1, index: 0, values: {groupId: 'ga'}},
+                2: {url: 'https://a1/', windowId: 1, index: 1, values: {groupId: 'ga'}},
+                3: {url: 'https://b1/', windowId: 1, index: 2, values: {groupId: 'gb'}},
+            },
+            windows: {1: {values: {groupId: 'ga'}}},
+        };
+        const live = [
+            {id: 11, url: 'about:blank', windowId: 50, index: 0},
+            {id: 12, url: 'https://b1/', windowId: 52, index: 0},
+            {id: 13, url: 'https://a1/', windowId: 54, index: 0},
+        ];
+
+        const result = matchSession(state, live);
+
+        assert.equal(result.windows[50]?.values.groupId, 'ga');
+        assert.equal(result.windows[52], undefined);
+        assert.deepEqual(result.tabs[11].values, {groupId: 'ga'});
+        assert.deepEqual(result.tabs[13].values, {groupId: 'ga'});
+        assert.deepEqual(result.tabs[12].values, {groupId: 'gb'});
+    });
+
+    test('when every live tab has a window of its own, the window takes the one holding its own group', () => {
+        const state = {
+            tabs: {
+                1: {url: 'https://g1/', windowId: 1, index: 0, values: {groupId: 'gg'}},
+                2: {url: 'https://a1/', windowId: 1, index: 1, values: {groupId: 'ga'}},
+                3: {url: 'https://a2/', windowId: 1, index: 2, values: {groupId: 'ga'}},
+                4: {url: 'https://b1/', windowId: 1, index: 3, values: {groupId: 'gb'}},
+            },
+            windows: {1: {values: {groupId: 'ga'}}},
+        };
+        const live = [
+            {id: 11, url: 'https://b1/', windowId: 50, index: 0},
+            {id: 12, url: 'https://g1/', windowId: 52, index: 0},
+            {id: 13, url: 'https://a1/', windowId: 54, index: 0},
+            {id: 14, url: 'https://a2/', windowId: 56, index: 0},
+        ];
+
+        const result = matchSession(state, live);
+
+        assert.equal(result.windows[54]?.values.groupId, 'ga');
+        assert.equal(result.windows[50], undefined);
+        assert.deepEqual(result.tabs[11].values, {groupId: 'gb'});
+        assert.deepEqual(result.tabs[14].values, {groupId: 'ga'});
+    });
+
     test('two windows pair by the overlap of their urls, not by their order', () => {
         const state = {
             tabs: {

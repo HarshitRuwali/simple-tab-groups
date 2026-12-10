@@ -30,16 +30,20 @@ export function matchSession(state, liveTabs) {
         const pairs = [];
 
         for (const [oldWindowId, olds] of oldByWindow) {
+            const windowGroupId = state.windows[oldWindowId]?.values?.groupId;
+            const groupOlds = windowGroupId ? olds.filter(old => old.values?.groupId === windowGroupId) : [];
+
             for (const [liveWindowId, lives] of liveByWindow) {
                 const score = countUrlOverlap(olds, lives);
 
                 if (score) {
-                    pairs.push({oldWindowId, liveWindowId, score});
+                    pairs.push({oldWindowId, liveWindowId, score, groupScore: countUrlOverlap(groupOlds, lives)});
                 }
             }
         }
 
-        pairs.sort((a, b) => b.score - a.score || a.oldWindowId - b.oldWindowId);
+        // a browser that gives every tab its own window ties every pair at one: the window's own group breaks the tie
+        pairs.sort((a, b) => b.score - a.score || b.groupScore - a.groupScore || a.oldWindowId - b.oldWindowId);
 
         const takenLive = new Set;
 
@@ -66,10 +70,10 @@ export function matchSession(state, liveTabs) {
     for (const [oldWindowId, liveWindowId] of windowMap) {
         const lives = (liveByWindow.get(liveWindowId) ?? []).toSorted(byIndex);
         const olds = oldByWindow.get(oldWindowId).toSorted(byIndex);
-        const queues = groupBy(lives, tab => tab.url);
+        const queues = groupBy(lives, tab => matchKey(tab.url));
 
         for (const old of olds) {
-            const live = queues.get(old.url)?.find(tab => !usedLive.has(tab.id));
+            const live = queues.get(matchKey(old.url))?.find(tab => !usedLive.has(tab.id));
 
             if (live) {
                 assign(old, live);
@@ -80,11 +84,11 @@ export function matchSession(state, liveTabs) {
 
     // the rest by url anywhere
     {
-        const queues = groupBy(liveTabs.toSorted((a, b) => a.windowId - b.windowId || byIndex(a, b)), tab => tab.url);
+        const queues = groupBy(liveTabs.toSorted((a, b) => a.windowId - b.windowId || byIndex(a, b)), tab => matchKey(tab.url));
 
         for (const old of oldTabs.toSorted((a, b) => a.windowId - b.windowId || byIndex(a, b))) {
             if (!old.matched) {
-                const live = queues.get(old.url)?.find(tab => !usedLive.has(tab.id));
+                const live = queues.get(matchKey(old.url))?.find(tab => !usedLive.has(tab.id));
 
                 if (live) {
                     assign(old, live);
@@ -144,6 +148,13 @@ export function urlOfTab(tab) {
     return tab.url || tab.pendingUrl || '';
 }
 
+const EMPTY_URLS = new Set(['', 'about:blank', 'about:newtab', 'about:home', 'chrome://newtab/', 'chrome://new-tab-page/']);
+
+// a New Tab can come back under another empty address (Ardia restores one as about:blank)
+export function matchKey(url) {
+    return EMPTY_URLS.has(url ?? '') ? '' : url;
+}
+
 function byIndex(a, b) {
     return (a.index ?? 0) - (b.index ?? 0);
 }
@@ -169,17 +180,19 @@ function countUrlOverlap(olds, lives) {
     const counts = new Map;
 
     for (const {url} of lives) {
-        counts.set(url, (counts.get(url) ?? 0) + 1);
+        const key = matchKey(url);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
     }
 
     let score = 0;
 
     for (const {url} of olds) {
-        const count = counts.get(url);
+        const key = matchKey(url);
+        const count = counts.get(key);
 
         if (count) {
             score++;
-            counts.set(url, count - 1);
+            counts.set(key, count - 1);
         }
     }
 

@@ -91,7 +91,11 @@ pairs the records with the live tabs:
   kept as it is (`keepLiveRecords`).
 - After a restart (and for the records left over): a stored window takes the live window whose urls
   overlap it most, its records take the live tabs of that window by url in index order, the rest take
-  any live tab with the same url (`matchSession`). The values of a window follow its pair.
+  any live tab with the same url (`matchSession`). The values of a window follow its pair. Empty New
+  Tab addresses (`about:blank`, `about:newtab`, `chrome://newtab/`, `chrome://new-tab-page/`) count as
+  one url, since a New Tab can come back under another one. When several live windows overlap a stored
+  window equally (a browser such as Ardia on Linux gives every tab its own window, so each overlaps by
+  one), the window holding tabs of the stored window's own group wins.
 
 The store waits for the restored tabs to stop coming before it matches. `storage.session` remembers
 that the browser session is matched already, so a worker that wakes up again reads the store as it
