@@ -49,6 +49,12 @@ Chrome they wait in a minimized window. Containers, the sidebar, the native back
 settings and tab thumbnails are Firefox only. How the build works and what differs:
 [docs/DESIGN-CHROME.md](docs/DESIGN-CHROME.md). The Firefox build is unchanged.
 
+![Simple Tab Groups in Ardia on Linux: switching groups, then a restart](docs/media/chrome-ardia-demo.gif)
+
+The build in the Ardia app on Linux: three groups made from five tabs, switching between them, then a quit and a
+new start with the tabs of the other groups still hidden ([MP4](docs/media/chrome-ardia-demo.mp4)). It was
+recorded under a virtual display (Xvfb), which does not paint web pages, so pages show blank.
+
 ## Description
 
 Simple Tab Groups works across browser instances/windows too. If you select a group in another window, the selected window will jump to the foreground with the chosen group selected. You can even select the specific tab within that group in background browser windows. [GIF example](https://user-images.githubusercontent.com/7843031/33828871-806ccf6e-de76-11e7-9a0e-1ddfb97e878d.gif)
