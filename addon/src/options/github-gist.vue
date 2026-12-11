@@ -72,10 +72,11 @@ export default {
     },
     computed: {
         areas() {
-            return [this.sync, this.local];
+            // Firefox Sync exists only in Firefox: a Chromium build keeps the settings locally and never offers it
+            return Constants.IS_CHROMIUM ? [this.local] : [this.sync, this.local];
         },
         area() {
-            return this.areas.find(area => area.value === this.local.options.syncOptionsLocation);
+            return this.areas.find(area => area.value === this.local.options.syncOptionsLocation) ?? this.areas[0];
         },
         isLoadingSyncButton() {
             return this.syncCloudInProgress;
@@ -255,7 +256,7 @@ export default {
         </div>
     </div>
 
-    <div class="field is-horizontal">
+    <div v-if="areas.length > 1" class="field is-horizontal">
         <div class="field-label is-normal">
             <label class="label colon" v-text="lang('syncSettingsLocation')"></label>
         </div>

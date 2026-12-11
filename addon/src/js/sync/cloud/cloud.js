@@ -140,7 +140,9 @@ async function sync(trust = null, revision = null, progressFunc = null) {
         throw log.error('unknown source of trust argument');
     }
 
-    const {syncOptionsLocation} = await Storage.get('syncOptionsLocation');
+    const syncOptionsLocation = Constants.IS_CHROMIUM
+        ? Constants.SYNC_STORAGE_LOCAL
+        : (await Storage.get('syncOptionsLocation')).syncOptionsLocation;
 
     if (syncOptionsLocation === Constants.SYNC_STORAGE_FSYNC) {
         if (!SyncStorage.IS_AVAILABLE) {

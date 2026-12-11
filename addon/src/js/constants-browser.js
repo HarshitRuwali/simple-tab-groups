@@ -9,4 +9,7 @@ export function getContainerIconUrl(icon) {
     return `resource://usercontext-content/${icon}.svg`;
 }
 
-export const DEFAULT_FAVICON = 'chrome://branding/content/icon32.png';
+// Firefox's own logo outside Firefox would be a broken image: the Chromium build uses a neutral tab icon
+export const DEFAULT_FAVICON = globalThis.location?.protocol === 'chrome-extension:'
+    ? '/icons/tab.svg'
+    : 'chrome://branding/content/icon32.png';
