@@ -109,7 +109,7 @@ pending first (§6).
 |---|---|
 | `tabHide` | `tabs.hide` of the browser or the stash window (§2) |
 | `sessions.*Value` | the session values (§3); the `sessions` permission is not asked |
-| `menus` | `contextMenus`; the `tab`, `bookmark` and `tools_menu` contexts do not exist, an item only there is not created and its children with it; no icons |
+| `menus` | `contextMenus`; the `bookmark` and `tools_menu` contexts do not exist, an item only there is not created and its children with it. The `tab` context and item icons pass through in a browser whose `contextMenus.ContextType` has `TAB` (Ardia, whose sidebar tab menu shows them); elsewhere the `tab` context is dropped like the others and items have no icons |
 | `browser_action` | `action`; Chromium sets the title, icon, badge and popup globally or per tab, so the state of a window is drawn globally (the last window drawn shows); the icon is the png of the add-on (an svg cannot be an action icon) |
 | `sidebar_action` | none: the popup is the only panel |
 | `contextualIdentities`, `cookies` | none: one default container, the container UI is hidden (§8) |

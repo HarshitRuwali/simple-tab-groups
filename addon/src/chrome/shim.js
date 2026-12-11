@@ -34,6 +34,9 @@ const MENU_CONTEXTS = new Map([
 ]);
 const MENU_PROPERTIES = new Set(['id', 'title', 'type', 'contexts', 'parentId', 'checked', 'enabled', 'visible', 'documentUrlPatterns', 'targetUrlPatterns']);
 
+// a browser whose contextMenus knows Firefox's tab context (Ardia) shows tab items on its tab menu, with their icons
+export const BROWSER_HAS_TAB_MENUS = globalThis.chrome?.contextMenus?.ContextType?.TAB === 'tab';
+
 export const MENU_CONTEXT_TYPE = Object.freeze({
     ALL: 'all', PAGE: 'page', FRAME: 'frame', SELECTION: 'selection', LINK: 'link', EDITABLE: 'editable',
     PASSWORD: 'password', IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio', LAUNCHER: 'launcher', BOOKMARK: 'bookmark',
@@ -49,17 +52,18 @@ const UPDATE_PROPERTY_NAME = Object.freeze({
 });
 
 // the properties of menus.create → contextMenus.create; an item whose contexts Chromium does not have is not created
-export function toContextMenuProperties(properties) {
+export function toContextMenuProperties(properties, tabMenus = BROWSER_HAS_TAB_MENUS) {
     const result = {};
 
     for (const [key, value] of Object.entries(properties)) {
-        if (MENU_PROPERTIES.has(key) && value !== undefined) {
+        if ((MENU_PROPERTIES.has(key) || (tabMenus && key === 'icons')) && value !== undefined) {
             result[key] = value;
         }
     }
 
     if (properties.contexts) {
-        result.contexts = [...new Set(properties.contexts.map(context => MENU_CONTEXTS.get(context)).filter(Boolean))];
+        const contextOf = context => tabMenus && context === 'tab' ? 'tab' : MENU_CONTEXTS.get(context);
+        result.contexts = [...new Set(properties.contexts.map(contextOf).filter(Boolean))];
 
         if (!result.contexts.length) {
             return null;

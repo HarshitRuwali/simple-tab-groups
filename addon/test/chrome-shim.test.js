@@ -489,6 +489,15 @@ describe('the browser namespace over chrome', () => {
         assert.equal(toContextMenuProperties({id: 'b', contexts: ['tab', 'bookmark']}), null);
     });
 
+    test('menus: a browser with tab menus (Ardia) keeps the tab context and the item icons', () => {
+        assert.deepEqual(toContextMenuProperties({id: 'a', title: 'A', contexts: ['tab'], icons: {16: 'icons/x.svg'}}, true),
+            {id: 'a', title: 'A', contexts: ['tab'], icons: {16: 'icons/x.svg'}});
+        assert.deepEqual(toContextMenuProperties({id: 'b', contexts: ['tab', 'bookmark', 'link']}, true),
+            {id: 'b', contexts: ['tab', 'link']});
+        assert.equal(toContextMenuProperties({id: 'c', contexts: ['bookmark']}, true), null);
+        assert.deepEqual(toContextMenuProperties({id: 'd', parentId: 'a', icons: {16: 'x.png'}}, true), {id: 'd', parentId: 'a', icons: {16: 'x.png'}});
+    });
+
     test('permissions: a Firefox-only permission is never granted, menus is contextMenus', () => {
         assert.deepEqual(toChromePermissions({permissions: ['menus', 'bookmarks']}).permissions.permissions, ['contextMenus', 'bookmarks']);
         assert.deepEqual(toChromePermissions({permissions: ['browserSettings']}).unknown, ['browserSettings']);
