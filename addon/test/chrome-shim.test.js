@@ -546,6 +546,51 @@ describe('the browser namespace over chrome', () => {
         assert.deepEqual((await browser.tabs.query({hidden: true})).map(tab => tab.id), [2]);
     });
 
+    const actionChrome = firefoxAction => {
+        const chrome = createChrome({withHide: true, tabs: []});
+        chrome.action = {
+            calls: [],
+            async getTitle(details) {
+                if (!firefoxAction && 'windowId' in details) {
+                    throw new Error("Error at parameter 'details': Unexpected property: 'windowId'.");
+                }
+                throw new Error(`No window with id: ${details.windowId}.`);
+            },
+            async setIcon(details) { this.calls.push(['setIcon', details]); },
+            async setTitle(details) { this.calls.push(['setTitle', details]); },
+        };
+        return chrome;
+    };
+
+    test('in Ardia a window keeps its own action icon and title, svg included', async () => {
+        const chrome = actionChrome(true);
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        await browser.browserAction.setTitle({title: 'Alpha', windowId: 7});
+        await browser.browserAction.setIcon({path: 'data:image/svg+xml;base64,PHN2Zy8+', windowId: 7});
+        await browser.browserAction.setIcon({path: 'icons/icon.svg?nocache'});
+        assert.deepEqual(chrome.action.calls, [
+            ['setTitle', {title: 'Alpha', windowId: 7}],
+            ['setIcon', {path: 'data:image/svg+xml;base64,PHN2Zy8+', windowId: 7}],
+            ['setIcon', {path: 'icons/icon.svg'}],
+        ]);
+    });
+
+    test('in another Chromium the action is global and an svg icon is the png of the add-on', async () => {
+        const chrome = actionChrome(false);
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        await browser.browserAction.setTitle({title: 'Alpha', windowId: 7});
+        await browser.browserAction.setIcon({path: 'data:image/svg+xml;base64,PHN2Zy8+', windowId: 7});
+        assert.deepEqual(chrome.action.calls[0], ['setTitle', {title: 'Alpha'}]);
+        assert.equal(chrome.action.calls[1][1].windowId, undefined);
+        assert.notEqual(chrome.action.calls[1][1].path, 'data:image/svg+xml;base64,PHN2Zy8+');
+    });
+
     test('getManifest names the side panel as the sidebar, so the sidebar page knows itself', async () => {
         const chrome = createChrome({withHide: true, tabs: []});
         chrome.runtime.getManifest = () => ({action: {default_title: 'STG'}, side_panel: {default_path: 'popup/popup.html#sidebar'}});

@@ -346,6 +346,10 @@ async function blobUrlToDataUrl(url) {
     return `data:${blob.type || 'application/octet-stream'};base64,${btoa(binary)}`;
 }
 
+function withoutQuery(path) {
+    return typeof path === 'string' && !path.startsWith('data:') ? path.replace(/[?#].*$/, '') : path;
+}
+
 function toPngIconPath(path) {
     if (typeof path === 'string' && !/\.svg(\?|$)|^data:image\/svg/.test(path)) {
         return path;
@@ -1138,8 +1142,19 @@ export function createBrowser(chrome, {isWorker}) {
     });
 
     // chrome.action is per tab or global: the state of a window is drawn globally (docs/DESIGN-CHROME.md §4)
-    const actionCall = (method, translate = details => details) => async (details = {}) => {
-        return await chrome.action[method](translate(withoutKeys(details, ['windowId'])));
+    // Ardia's action takes Firefox's windowId and svg icons; another Chromium refuses windowId in its schema, so the
+    // first call asks once, and there the state of a window is drawn globally and an svg icon is the png of the add-on
+    let firefoxAction;
+    const browserHasFirefoxAction = () => firefoxAction ??= typeof chrome.action?.getTitle === 'function'
+        ? Promise.resolve(chrome.action.getTitle({windowId: -1})).then(() => true, error => !/Unexpected property/i.test(String(error?.message ?? error)))
+        : Promise.resolve(false);
+
+    const actionCall = (method, translate = details => details, chromiumOnly = details => details) => async (details = {}) => {
+        if (await browserHasFirefoxAction()) {
+            return await chrome.action[method](translate(details));
+        }
+
+        return await chrome.action[method](chromiumOnly(translate(withoutKeys(details, ['windowId']))));
     };
 
     const browserAction = createNamespace(chrome.action, {
@@ -1152,7 +1167,11 @@ export function createBrowser(chrome, {isWorker}) {
             ...details,
             color: details.color === 'transparent' ? [0, 0, 0, 0] : details.color,
         })),
-        setIcon: actionCall('setIcon', ({path, imageData, ...rest}) => imageData ? {...rest, imageData} : {...rest, path: toPngIconPath(path)}),
+        setIcon: actionCall(
+            'setIcon',
+            ({path, imageData, ...rest}) => imageData ? {...rest, imageData} : {...rest, path: withoutQuery(path)},
+            ({path, imageData, ...rest}) => imageData ? {...rest, imageData} : {...rest, path: toPngIconPath(path)},
+        ),
         enable: tabId => chrome.action.enable(Number.isInteger(tabId) ? tabId : undefined),
         disable: tabId => chrome.action.disable(Number.isInteger(tabId) ? tabId : undefined),
     });
