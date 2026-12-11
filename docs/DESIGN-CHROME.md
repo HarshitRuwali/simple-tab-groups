@@ -183,7 +183,9 @@ least (`RegExp.escape`). The html pages lose the module layer of Firefox, the st
 `Constants.EXTENSION_PROTOCOL` is the protocol of the add-on's own pages (`moz-extension:` or
 `chrome-extension:`), used by `extensions.js` and `Utils.isUrlAllowToCreate`; `Constants.IS_CHROMIUM`
 hides the containers in the group editor and the options, the browser settings, the backup host and
-the temporary container menus (`Containers.ARE_AVAILABLE`). `chrome://newtab/` is an empty url and is
+the temporary container menus (`Containers.ARE_AVAILABLE`), and Firefox Sync as the place for the cloud sync
+settings (they stay local, and the options page never offers "Download Firefox"). `DEFAULT_FAVICON` is the add-on's
+own `icons/tab.svg` instead of Firefox's branding logo. `chrome://newtab/` is an empty url and is
 opened as a new tab. Nothing else in the add-on branches on the browser.
 
 ## 9. Tests
