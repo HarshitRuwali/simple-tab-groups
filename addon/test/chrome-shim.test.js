@@ -546,6 +546,18 @@ describe('the browser namespace over chrome', () => {
         assert.deepEqual((await browser.tabs.query({hidden: true})).map(tab => tab.id), [2]);
     });
 
+    test('getManifest names the side panel as the sidebar, so the sidebar page knows itself', async () => {
+        const chrome = createChrome({withHide: true, tabs: []});
+        chrome.runtime.getManifest = () => ({action: {default_title: 'STG'}, side_panel: {default_path: 'popup/popup.html#sidebar'}});
+        const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
+        await ready;
+        release();
+
+        assert.deepEqual(browser.runtime.getManifest().sidebar_action, {default_panel: 'chrome-extension://own-id/popup/popup.html#sidebar', default_title: 'STG'});
+        chrome.runtime.getManifest = () => ({action: {default_title: 'STG'}});
+        assert.equal(browser.runtime.getManifest().sidebar_action, undefined);
+    });
+
     test('a query of another container finds nothing, a query of the default one finds every tab', async () => {
         const chrome = createChrome({withHide: true, tabs: [{id: 1, windowId: 1, index: 0, url: 'https://a/'}]});
         const {browser, release, ready} = createBrowser(chrome, {isWorker: true});
@@ -697,6 +709,13 @@ describe('the manifest of the Chromium build', () => {
         assert.equal(manifest.commands._execute_browser_action, undefined);
         assert.equal(manifest.commands._execute_sidebar_action, undefined);
         assert.equal(manifest.sidebar_action, undefined);
+    });
+
+    test('the Firefox sidebar is the side panel, with its permission', () => {
+        assert.deepEqual(manifest.side_panel, {default_path: source.sidebar_action.default_panel});
+        assert.ok(manifest.permissions.includes('sidePanel'));
+        assert.equal(toChromeManifest({...source, sidebar_action: undefined}).side_panel, undefined);
+        assert.ok(!toChromeManifest({...source, sidebar_action: undefined}).permissions.includes('sidePanel'));
     });
 
     test('no permission Chromium does not know, the hosts apart', () => {

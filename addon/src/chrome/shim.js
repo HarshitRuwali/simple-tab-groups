@@ -1239,9 +1239,13 @@ export function createBrowser(chrome, {isWorker}) {
     const runtime = createNamespace(chrome.runtime, {
         ...events.runtime,
 
+        // the side panel of the Chromium build is Firefox's sidebar: STG knows its sidebar page by sidebar_action
         getManifest() {
             const manifest = chrome.runtime.getManifest();
-            return {...manifest, browser_action: manifest.action};
+            const sidebarAction = manifest.side_panel?.default_path
+                ? {default_panel: chrome.runtime.getURL(manifest.side_panel.default_path), default_title: manifest.action?.default_title}
+                : undefined;
+            return {...manifest, browser_action: manifest.action, sidebar_action: sidebarAction};
         },
 
         getBrowserInfo() {

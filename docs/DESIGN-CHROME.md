@@ -111,7 +111,7 @@ pending first (§6).
 | `sessions.*Value` | the session values (§3); the `sessions` permission is not asked |
 | `menus` | `contextMenus`; the `bookmark` and `tools_menu` contexts do not exist, an item only there is not created and its children with it. The `tab` context and item icons pass through in a browser whose `contextMenus.ContextType` has `TAB` (Ardia, whose sidebar tab menu shows them); elsewhere the `tab` context is dropped like the others and items have no icons |
 | `browser_action` | `action`; Chromium sets the title, icon, badge and popup globally or per tab, so the state of a window is drawn globally (the last window drawn shows); the icon is the png of the add-on (an svg cannot be an action icon) |
-| `sidebar_action` | none: the popup is the only panel |
+| `sidebar_action` | `side_panel` with the `sidePanel` permission, the same page (`popup/popup.html#sidebar`); `runtime.getManifest()` names it `sidebar_action.default_panel`, so the page opens in sidebar mode. Ardia shows it as a card to the right of the page, opened from the extension's toolbar menu or `sidePanel.open`. `_execute_sidebar_action` has no Chromium command |
 | `contextualIdentities`, `cookies` | none: one default container, the container UI is hidden (§8) |
 | `webRequestBlocking` | none: `webRequest.onBeforeRequest` is observed without blocking, so the catch rules still move a tab to its group, but a request is never cancelled; reopening in a container is gone with the containers |
 | `browserSettings`, `nativeMessaging` (the backup host) | none, the options are hidden |

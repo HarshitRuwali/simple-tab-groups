@@ -30,6 +30,10 @@ export function toChromeManifest(source) {
 
     permissions.push('contextMenus');
 
+    if (source.sidebar_action) {
+        permissions.push('sidePanel');
+    }
+
     const commands = {};
 
     for (const [name, command] of Object.entries(source.commands ?? {})) {
@@ -61,5 +65,6 @@ export function toChromeManifest(source) {
         background: {service_worker: 'background.js'},
         default_locale: source.default_locale,
         commands,
+        side_panel: source.sidebar_action ? {default_path: source.sidebar_action.default_panel} : undefined,
     };
 }

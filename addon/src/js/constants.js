@@ -78,7 +78,7 @@ export const PAGES = {
         UNSUPPORTED_URL: 'https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/Content_scripts',
     },
     isPopup: location.href === MANIFEST.browser_action.default_popup,
-    isSidebar: location.href === MANIFEST.sidebar_action?.default_panel, // no sidebar in Chromium (docs/DESIGN-CHROME.md)
+    isSidebar: location.href === MANIFEST.sidebar_action?.default_panel, // the side panel in Chromium (docs/DESIGN-CHROME.md)
     get isManage() {
         return location.href.startsWith(PAGES.MANAGE);
     },
