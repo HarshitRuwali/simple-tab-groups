@@ -145,6 +145,8 @@ const CHROME_SCRIPTS = {
 
 const CHROME_HTML_REPLACEMENTS = [
     [/\s*<script type="module" src="\/js\/layer-to-load-vue\.js"><\/script>/g, ''],
+    // the welcome animation is a screencast of Firefox's settings, with its logo: the Chromium build shows the text only
+    [/\s*<picture>[\s\S]*?welcome-(?:light|dark)\.gif[\s\S]*?<\/picture>/g, ''],
     ['/js/lang.js?translate-page', '/js/lang-translate-page.js'],
 ];
 
@@ -169,6 +171,7 @@ const chromeConfig = {
     },
     output: {
         path: setPath('dist-chrome'),
+        clean: true,
         filename: '[name].js',
         publicPath: '',
         chunkLoading: false,
@@ -262,7 +265,7 @@ const chromeConfig = {
                 {
                     from: 'help',
                     to: 'help',
-                    globOptions: {ignore: ['**/*.js']},
+                    globOptions: {ignore: ['**/*.js', '**/welcome-*.gif']},
                     transform: (content, absoluteFrom) => {
                         if (absoluteFrom.endsWith('.html')) {
                             return transformText(CHROME_HTML_REPLACEMENTS)(content);

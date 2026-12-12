@@ -799,4 +799,12 @@ describe('the Chromium bundle', () => {
             assert.doesNotMatch(code, /new Function\s*\(|(?<![\w.$])eval\s*\(/, file);
         }
     });
+
+    test('the welcome page has no screencast of Firefox', {skip: !built && !required && 'no dist-chrome: npm run test-chrome builds it and runs this check'}, () => {
+        assert.ok(built, 'dist-chrome is missing');
+        const welcome = fs.readFileSync(new URL('help/welcome.html', dist), 'utf8');
+        assert.doesNotMatch(welcome, /<picture|welcome-(?:light|dark)\.gif/);
+        assert.match(welcome, /__MSG_helpPageWelcomeDescription__/);
+        assert.deepEqual(fs.readdirSync(new URL('help/', dist)).filter(file => /^welcome-.*\.gif$/.test(file)), []);
+    });
 });

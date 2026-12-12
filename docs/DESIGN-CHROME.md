@@ -186,7 +186,8 @@ hides the containers in the group editor and the options, the browser settings, 
 the temporary container menus (`Containers.ARE_AVAILABLE`), and Firefox Sync as the place for the cloud sync
 settings (they stay local, and the options page never offers "Download Firefox"). `DEFAULT_FAVICON` is the add-on's
 own `icons/tab.svg` instead of Firefox's branding logo. `chrome://newtab/` is an empty url and is
-opened as a new tab. Nothing else in the add-on branches on the browser.
+opened as a new tab. Nothing else in the add-on branches on the browser. The build itself leaves out the
+welcome page's animation, a screencast of Firefox's settings with its logo, so that page shows its text only.
 
 ## 9. Tests
 
